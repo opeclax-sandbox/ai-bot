@@ -51,3 +51,31 @@ test('catalog clamps pagination to safe bounds', async () => {
   assert.equal(data.limit, 100);
   assert.equal(data.offset, 0);
 });
+
+
+test('catalog resolves supported article pages to direct HLS URLs with a bounded resolve page', async (t) => {
+  const source = 'https://51cg1.com/archives/123/';
+  const stream = 'https://media.example/clip.m3u8?token=abc';
+  const config = JSON.stringify({ video: { url: stream } })
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;');
+  const network = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, source);
+    assert.equal(options.redirect, 'manual');
+    return new Response('<div data-config="' + config + '"></div>');
+  });
+  const env = envWith([
+    { id: 'article-1', title: 'Article', source_type: 'url', object_key: null, external_url: source, created_at: '2026-12-17' },
+  ], 1);
+  const response = await catalogResponse(new Request('https://preview.example/api/catalog?resolve=1&limit=99', {
+    headers: { authorization: 'Bearer preview-secret' },
+  }), env);
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.resolve, true);
+  assert.equal(data.limit, 10);
+  assert.equal(data.items[0].direct_url, stream);
+  assert.equal(data.items[0].stream_type, 'hls');
+  assert.equal(data.items[0].playable_directly, true);
+  assert.equal(network.mock.callCount(), 1);
+});
