@@ -6,7 +6,7 @@ const json = (data, status = 200) => new Response(JSON.stringify(data), {
 });
 
 function authorized(request, env) {
-  const supplied = request.headers.get('authorization')?.replace(/^Bearer\\s+/i, '');
+  const supplied = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
   return Boolean(env.ADMIN_TOKEN && supplied && supplied === env.ADMIN_TOKEN);
 }
 
@@ -32,7 +32,7 @@ export async function catalogResponse(request, env) {
     env.DB.prepare('SELECT COUNT(*) AS total FROM videos').first(),
   ]);
 
-  const base = (env.PUBLIC_BASE_URL || url.origin).replace(/\\/+$/, '');
+  const base = (env.PUBLIC_BASE_URL || url.origin).replace(/\/+$/, '');
   const items = (rows.results || []).map(video => {
     const sourceUrl = safeExternalUrl(video.external_url);
     const stored = Boolean(video.object_key);
