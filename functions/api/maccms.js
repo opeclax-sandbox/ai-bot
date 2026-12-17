@@ -6,7 +6,7 @@ const DEFAULTS=[
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"public, max-age=60","x-content-type-options":"nosniff"}});
 const split=(v,sep)=>String(v||"").split(sep).map(x=>x.trim()).filter(Boolean);
 function parsePlayback(detail){
- const names=split(detail.vod_play_from,","),groups=split(detail.vod_play_url,"$$");
+ const names=split(detail.vod_play_from,"$$"),groups=split(detail.vod_play_url,"$$");
  return groups.map((group,gi)=>{
   const episodes=split(group,"#").map((entry,i)=>{
    const p=entry.lastIndexOf("$");if(p<0)return null;
@@ -21,7 +21,8 @@ function parsePlayback(detail){
 function providers(env){let p=DEFAULTS;try{if(env.MACCMS_PROVIDERS)p=JSON.parse(env.MACCMS_PROVIDERS)}catch{}return p.filter(x=>x.enabled&&x.id&&x.baseUrl&&/^https:\/\//i.test(x.baseUrl));}
 async function fetchJson(url){let last;for(let n=0;n<2;n++){const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),15000);try{const r=await fetch(url,{headers:{"accept":"application/json","user-agent":"HGXXX-Preview/1.0 (+MacCMS adapter)"},signal:ctrl.signal,redirect:"manual"});if(!r.ok)throw Error("Provider HTTP "+r.status);const d=await r.json();if(Number(d.code)!==1)throw Error("Provider API code "+d.code);return d}catch(e){last=e;if(n===0)await new Promise(r=>setTimeout(r,500))}finally{clearTimeout(timer)}}throw last||Error("Provider unavailable")}
 const riskyTitle=s=>/强奸|诱奸|轮奸|迷奸|被迫|强迫|偷拍|偷录|隐秘拍摄|未成年|幼女|儿童|萝莉|乱伦|incest|rape|forced|non[- ]?consensual|hidden camera|secretly recorded|underage|minor/i.test(String(s||""));
-function mapItem(x,p){const blocked=riskyTitle(x.vod_name);return {id:p.id+":"+x.vod_id,sourceId:String(x.vod_id),providerId:p.id,title:blocked?"Nội dung chờ rà soát":(x.vod_name||"Untitled"),category:blocked?"Đang rà soát":(x.type_name||"Uncategorized"),categoryId:String(x.type_id||""),poster_url:blocked?null:(x.vod_pic||null),year:blocked?"":(x.vod_year||""),area:blocked?"":(x.vod_area||""),remarks:blocked?"":(x.vod_remarks||""),updatedAt:x.vod_time||"",rightsVerified:!!p.rightsVerified,restricted_metadata:blocked};}
+function resolvePoster(raw,base){if(!raw)return null;let value=String(raw).trim().replace(/^mac:/i,"");if(!value)return null;if(value.startsWith("//"))return "https:"+value;try{if(/^https?:\\/\\//i.test(value))return new URL(value).href;const origin=new URL(base).origin;return new URL(value.startsWith("/")?value:"/"+value,origin).href}catch{return null}}
+function mapItem(x,p){const blocked=riskyTitle(x.vod_name);return {id:p.id+":"+x.vod_id,sourceId:String(x.vod_id),providerId:p.id,title:blocked?"Nội dung chờ rà soát":(x.vod_name||"Untitled"),category:blocked?"Đang rà soát":(x.type_name||"Uncategorized"),categoryId:String(x.type_id||""),poster_url:blocked?null:resolvePoster(x.vod_pic,p.baseUrl),year:blocked?"":(x.vod_year||""),area:blocked?"":(x.vod_area||""),remarks:blocked?"":(x.vod_remarks||""),updatedAt:x.vod_time||"",rightsVerified:!!p.rightsVerified,restricted_metadata:blocked};}
 export async function onRequest({request,env}){
  const u=new URL(request.url),action=u.searchParams.get("action")||"providers",all=providers(env);
  if(action==="providers")return json({providers:all.map(p=>({id:p.id,name:p.name||p.id,rightsVerified:!!p.rightsVerified})),configured:all.length>0});
