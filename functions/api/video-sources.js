@@ -72,9 +72,27 @@ export async function handleVideoSources({request,env}){
  if(path==="/api/admin/video-sources/import"&&request.method==="POST")return importSources(request,env,who);
  const match=path.match(/^\/api\/admin\/video-sources\/([^/]+)\/(review|rights)$/);
  if(!match)return json({error:"not_found"},404);
- const sourceId=decodeURIComponent(match[1]),operation=match[2];
+ const sourceId=decodeURIComponent(match[1]),operation=match[2]||"source";
  const source=await env.DB.prepare("SELECT * FROM video_sources WHERE id=?").bind(sourceId).first();
  if(!source)return json({error:"not_found"},404);
+ if(operation==="source"&&request.method==="PATCH"){
+  let body;try{body=await request.json();}catch{return json({error:"invalid_json"},400);}
+  const title=body.title===undefined?source.title:String(body.title).trim();
+  const sourceUrl=body.source_url===undefined?source.source_url:body.source_url;
+  const streamUrl=body.stream_url===undefined?source.stream_url:body.stream_url;
+  const thumbnail=body.thumbnail_url===undefined?source.thumbnail_url:body.thumbnail_url;
+  if(!title||title.length>500||(sourceUrl&&!https(sourceUrl))||(streamUrl&&!https(streamUrl))||(thumbnail&&!https(thumbnail)))return json({error:"invalid_source_fields"},400);
+  const description=body.description===undefined?source.description:String(body.description).slice(0,5000);
+  const category=body.category===undefined?source.category:String(body.category).slice(0,200);
+  const streamType=body.stream_type===undefined?source.stream_type:String(body.stream_type).slice(0,40);
+  const metadata=body.metadata===undefined?source.metadata_json:JSON.stringify(body.metadata).slice(0,20000);
+  const after={title,description,category,source_url:sourceUrl,stream_url:streamUrl,thumbnail_url:thumbnail,stream_type:streamType,metadata_json:metadata};
+  if(unsafe(after))return json({error:"unsafe_metadata_blocked"},423);
+  await env.DB.prepare("UPDATE video_sources SET title=?,description=?,category=?,source_url=?,stream_url=?,thumbnail_url=?,stream_type=?,metadata_json=?,updated_at=datetime('now') WHERE id=?")
+   .bind(title,description,category,sourceUrl,streamUrl,thumbnail,streamType,metadata,sourceId).run();
+  await event(env,sourceId,who,"update",source,after,String(body.reason||"Source metadata updated"));
+  return json({ok:true,id:sourceId,updated:true});
+ }
  let body;try{body=await request.json();}catch{return json({error:"invalid_json"},400);}
  if(operation==="review"&&request.method==="PATCH"){
   const action=String(body.action||""),reason=String(body.reason||"").trim();
