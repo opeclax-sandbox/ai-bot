@@ -15,8 +15,13 @@ function eventStatement(env,sourceId,actorId,type,before,after,reason){
 async function event(...args){
  await eventStatement(...args).run();
 }
+// Verification timestamps have second precision; prefer the last insert on a tie.
+const latestVerifiedRightsId=(sourceIdSql)=>`
+ SELECT id FROM video_rights WHERE source_id=${sourceIdSql} AND rights_status='verified'
+ ORDER BY verified_at DESC, rowid DESC LIMIT 1
+`;
 async function rightsEligible(env,sourceId){
- const row=await env.DB.prepare("SELECT * FROM video_rights WHERE source_id=? AND rights_status='verified' ORDER BY verified_at DESC LIMIT 1").bind(sourceId).first();
+ const row=await env.DB.prepare(`SELECT * FROM video_rights WHERE id=(${latestVerifiedRightsId("?")})`).bind(sourceId).first();
  if(!row)return false;
  return Number(row.distribution_rights_verified)===1&&Number(row.age_verified)===1&&Number(row.consent_verified)===1
   &&Boolean(row.distribution_evidence_ref)&&Boolean(row.age_evidence_ref)&&Boolean(row.consent_evidence_ref)
@@ -60,7 +65,15 @@ export async function handleVideoSources({request,env}){
  const url=new URL(request.url),path=url.pathname;
  if(!env.DB)return json({error:"database_unavailable"},503);
  if(path==="/api/video-catalog"&&request.method==="GET"){
-  const rows=await env.DB.prepare("SELECT s.id,s.provider,s.external_id,s.title,s.description,s.category,s.thumbnail_url,s.stream_type FROM video_sources s WHERE s.status='approved' AND EXISTS (SELECT 1 FROM video_rights r WHERE r.source_id=s.id AND r.rights_status='verified' AND r.distribution_rights_verified=1 AND r.age_verified=1 AND r.consent_verified=1 AND r.distribution_evidence_ref IS NOT NULL AND r.age_evidence_ref IS NOT NULL AND r.consent_evidence_ref IS NOT NULL AND r.verified_by IS NOT NULL AND r.verified_at IS NOT NULL AND julianday(r.valid_until) > julianday('now')) ORDER BY s.updated_at DESC LIMIT 200").all();
+  const rows=await env.DB.prepare(`
+   SELECT s.id,s.provider,s.external_id,s.title,s.description,s.category,s.thumbnail_url,s.stream_type
+   FROM video_sources s
+   JOIN video_rights r ON r.id=(${latestVerifiedRightsId("s.id")})
+   WHERE s.status='approved' AND r.distribution_rights_verified=1 AND r.age_verified=1 AND r.consent_verified=1
+     AND r.distribution_evidence_ref IS NOT NULL AND r.age_evidence_ref IS NOT NULL AND r.consent_evidence_ref IS NOT NULL
+     AND r.verified_by IS NOT NULL AND r.verified_at IS NOT NULL AND julianday(r.valid_until) > julianday('now')
+   ORDER BY s.updated_at DESC LIMIT 200
+  `).all();
   return json({items:rows.results||[]});
  }
  if(path.startsWith("/api/video-sources/")&&path.endsWith("/playback")&&request.method==="GET"){
