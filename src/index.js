@@ -1,3 +1,4 @@
+import { externalVideos, safeExternalUrl } from './external-video.js';
 const json = (data, status=200) => new Response(JSON.stringify(data), {status, headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
 const html = (body, status=200) => new Response(body,{status,headers:{"content-type":"text/html; charset=utf-8","x-content-type-options":"nosniff"}});
 const id = () => crypto.randomUUID();
@@ -127,9 +128,14 @@ async function media(request, id, env) {
 async function watch(id, env) {
  const v=await env.DB.prepare("SELECT * FROM videos WHERE id=?").bind(id).first();
  if(!v) return html("<h1>Không tìm thấy video</h1>",404);
- const source=v.object_key?"/media/"+encodeURIComponent(id):v.external_url;
- const player=v.object_key?'<video controls playsinline style="width:100%;background:#000" src="'+source+'"></video>':'<p><a href="'+esc(source)+'" rel="noopener noreferrer">Mở video tại nguồn</a></p>';
- return html(`<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(v.title)}</title><style>body{background:#090a0c;color:#eee;font:16px system-ui;margin:0;padding:24px}main{max-width:760px;margin:auto}video{margin-top:24px}a{color:#aaa}</style><main><a href="/">AI BOT</a><h1>${esc(v.title)}</h1>${player}</main></html>`);
+ const source=v.object_key?null:safeExternalUrl(v.external_url);
+ const videos=v.object_key?[{url:"/media/"+encodeURIComponent(id),hls:false}]:await externalVideos(source);
+ const player=videos.map(video=>video.hls
+   ? '<video controls playsinline preload="metadata" style="width:100%;background:#000" data-hls="'+esc(video.url)+'"></video><p hidden>Không thể phát video. Hãy thử mở tại nguồn.</p>'
+   : '<video controls playsinline preload="metadata" style="width:100%;background:#000" src="'+esc(video.url)+'"></video>').join('');
+ const link=source?'<p><a href="'+esc(source)+'" rel="noopener noreferrer">Mở video tại nguồn</a></p>':'';
+ const scripts=videos.some(video=>video.hls)?'<script defer src="/vendor/hls.min.js"></script><script defer src="/player.js"></script>':'';
+ return html(`<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(v.title)}</title><style>body{background:#090a0c;color:#eee;font:16px system-ui;margin:0;padding:24px}main{max-width:760px;margin:auto}video{margin-top:24px}a{color:#aaa}</style><main><a href="/">AI BOT</a><h1>${esc(v.title)}</h1>${player}${link}</main>${scripts}</html>`);
 }
 export default {
  async fetch(request,env) {

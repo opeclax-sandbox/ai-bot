@@ -28,7 +28,7 @@ This repository branch is intended for Preview only. Do not deploy to production
 - `GET /watch/:id`
 - `GET /media/:id`
 
-Stored videos support byte-range requests for playback and seeking. External links open at their source.
+Stored videos support byte-range requests for playback and seeking. Direct MP4, WebM, OGV and HLS links, supported 51cg article links, and HC.Clip watch links can play on the watch page. The original source link remains available. External playback depends on the source allowing browser access (including CORS for HLS).
 
 ## Current limitations
 - Telegram Bot API file download is limited by Telegram's hosted Bot API; large files need a separately operated Local Bot API Server or another upload path.
