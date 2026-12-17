@@ -2,6 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "ai-bot-preview",
   "main": "src/index.js",
+  "build": { "command": "node scripts/prepare-player.mjs" },
   "compatibility_date": "2026-12-17",
   "workers_dev": true,
   "preview_urls": true,

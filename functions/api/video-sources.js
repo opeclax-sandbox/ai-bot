@@ -8,9 +8,12 @@ async function isAdmin(request,env){
  return Boolean(env.ADMIN_TOKEN&&token&&token===env.ADMIN_TOKEN);
 }
 const actor=(env)=>String(env.ADMIN_ACTOR_ID||"preview-admin");
-async function event(env,sourceId,actorId,type,before,after,reason){
- await env.DB.prepare("INSERT INTO video_source_events (id,source_id,actor_id,event_type,before_json,after_json,reason) VALUES (?,?,?,?,?,?,?)")
- .bind(uuid(),sourceId,actorId,type,before?JSON.stringify(before):null,after?JSON.stringify(after):null,reason||null).run();
+function eventStatement(env,sourceId,actorId,type,before,after,reason){
+ return env.DB.prepare("INSERT INTO video_source_events (id,source_id,actor_id,event_type,before_json,after_json,reason) VALUES (?,?,?,?,?,?,?)")
+ .bind(uuid(),sourceId,actorId,type,before?JSON.stringify(before):null,after?JSON.stringify(after):null,reason||null);
+}
+async function event(...args){
+ await eventStatement(...args).run();
 }
 async function rightsEligible(env,sourceId){
  const row=await env.DB.prepare("SELECT * FROM video_rights WHERE source_id=? AND rights_status='verified' ORDER BY verified_at DESC LIMIT 1").bind(sourceId).first();
@@ -24,7 +27,9 @@ async function importSources(request,env,who){
  let body;try{body=await request.json();}catch{return json({error:"invalid_json"},400);}
  const provider=String(body.provider||"");
  if(!providers.has(provider)||!Array.isArray(body.records)||body.records.length>500)return json({error:"invalid_provider_or_records"},400);
- const inserted=[],duplicates=[];
+ const inserted=[];
+ let duplicates=0;
+ const result=()=>({inserted:inserted.length,duplicate_or_invalid:duplicates,source_ids:inserted});
  for(const item of body.records){
   if(!item||typeof item.title!=="string"||!item.title.trim())continue;
   const stream=typeof item.stream_url==="string"?item.stream_url:typeof item.streamUrl==="string"?item.streamUrl:null;
@@ -34,20 +39,28 @@ async function importSources(request,env,who){
   if(unsafe(item))continue;
   const id=uuid(),external=String(item.external_id||item.id||"").slice(0,255)||null;
   try{
-   await env.DB.prepare("INSERT INTO video_sources (id,provider,external_id,canonical_asset_id,title,description,category,thumbnail_url,source_url,stream_url,stream_type,metadata_json,status,imported_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'pending_review',?)")
-    .bind(id,provider,external,String(item.canonical_asset_id||"").slice(0,255)||null,item.title.trim().slice(0,500),String(item.description||"").slice(0,5000)||null,String(item.category||"").slice(0,200)||null,https(item.thumbnail_url)?item.thumbnail_url:null,source,stream,String(item.stream_type||"").slice(0,40)||null,JSON.stringify(item.metadata||{}).slice(0,20000),who).run();
-   await event(env,id,who,"import",null,{provider,external_id:external,title:item.title.trim(),status:"pending_review"},"Imported to centralized review queue");
+   const sourceInsert=env.DB.prepare("INSERT INTO video_sources (id,provider,external_id,canonical_asset_id,title,description,category,thumbnail_url,source_url,stream_url,stream_type,metadata_json,status,imported_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'pending_review',?)")
+    .bind(id,provider,external,String(item.canonical_asset_id||"").slice(0,255)||null,item.title.trim().slice(0,500),String(item.description||"").slice(0,5000)||null,String(item.category||"").slice(0,200)||null,https(item.thumbnail_url)?item.thumbnail_url:null,source,stream,String(item.stream_type||"").slice(0,40)||null,JSON.stringify(item.metadata||{}).slice(0,20000),who);
+   const auditInsert=eventStatement(env,id,who,"import",null,{provider,external_id:external,title:item.title.trim(),status:"pending_review"},"Imported to centralized review queue");
+   await env.DB.batch([sourceInsert,auditInsert]);
    inserted.push(id);
-  }catch(e){duplicates.push(external||item.title);}
+  }catch(e){
+   const duplicate=/UNIQUE constraint failed: video_sources\.provider, video_sources\.external_id(?=$|:)/;
+   if(duplicate.test(e?.message)||duplicate.test(e?.cause?.message)){
+    duplicates++;
+    continue;
+   }
+   return json({ok:false,error:"source_import_failed",...result()},500);
+  }
  }
- return json({ok:true,inserted:inserted.length,duplicate_or_invalid:duplicates.length,source_ids:inserted},201);
+ return json({ok:true,...result()},201);
 }
 export async function handleVideoSources({request,env}){
  if(request.method==="OPTIONS")return new Response(null,{status:204,headers:{"access-control-allow-origin":"*","access-control-allow-methods":"GET, POST, PATCH, OPTIONS","access-control-allow-headers":"authorization, content-type","access-control-max-age":"86400"}});
  const url=new URL(request.url),path=url.pathname;
  if(!env.DB)return json({error:"database_unavailable"},503);
  if(path==="/api/video-catalog"&&request.method==="GET"){
-  const rows=await env.DB.prepare("SELECT s.id,s.provider,s.external_id,s.title,s.description,s.category,s.thumbnail_url,s.stream_type FROM video_sources s WHERE s.status='approved' AND EXISTS (SELECT 1 FROM video_rights r WHERE r.source_id=s.id AND r.rights_status='verified' AND r.distribution_rights_verified=1 AND r.age_verified=1 AND r.consent_verified=1 AND r.distribution_evidence_ref IS NOT NULL AND r.age_evidence_ref IS NOT NULL AND r.consent_evidence_ref IS NOT NULL AND r.verified_by IS NOT NULL AND r.verified_at IS NOT NULL AND r.valid_until > datetime('now')) ORDER BY s.updated_at DESC LIMIT 200").all();
+  const rows=await env.DB.prepare("SELECT s.id,s.provider,s.external_id,s.title,s.description,s.category,s.thumbnail_url,s.stream_type FROM video_sources s WHERE s.status='approved' AND EXISTS (SELECT 1 FROM video_rights r WHERE r.source_id=s.id AND r.rights_status='verified' AND r.distribution_rights_verified=1 AND r.age_verified=1 AND r.consent_verified=1 AND r.distribution_evidence_ref IS NOT NULL AND r.age_evidence_ref IS NOT NULL AND r.consent_evidence_ref IS NOT NULL AND r.verified_by IS NOT NULL AND r.verified_at IS NOT NULL AND julianday(r.valid_until) > julianday('now')) ORDER BY s.updated_at DESC LIMIT 200").all();
   return json({items:rows.results||[]});
  }
  if(path.startsWith("/api/video-sources/")&&path.endsWith("/playback")&&request.method==="GET"){
