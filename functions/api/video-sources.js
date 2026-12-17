@@ -70,7 +70,7 @@ export async function handleVideoSources({request,env}){
   return json({items:rows.results||[]});
  }
  if(path==="/api/admin/video-sources/import"&&request.method==="POST")return importSources(request,env,who);
- const match=path.match(/^\/api\/admin\/video-sources\/([^/]+)\/(review|rights)$/);
+ const match=path.match(/^\/api\/admin\/video-sources\/([^/]+)(?:\/(review|rights))?$/);
  if(!match)return json({error:"not_found"},404);
  const sourceId=decodeURIComponent(match[1]),operation=match[2]||"source";
  const source=await env.DB.prepare("SELECT * FROM video_sources WHERE id=?").bind(sourceId).first();
