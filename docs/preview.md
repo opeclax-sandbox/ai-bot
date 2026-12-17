@@ -1,30 +1,42 @@
 # HGXXX Preview
 
-## Current branch and deployment scope
+## Deployment
 
 - Repository: `opeclax-sandbox/ai-bot`
-- Preview branch: `feat/hgxxx-multisource-preview`
+- Branch: `feat/hgxxx-multisource-preview`
 - Cloudflare Pages project: `hgxxx-preview`
-- Production branch remains `main`; production deployments are disabled.
-- Mobile-first catalog; Live TV remains separate from film/video entries.
+- Production branch: `main`; production deployments remain disabled.
+- Preview Pages Functions are enabled.
+
+## Public catalog
+
+- The local catalog contains 560 records.
+- 130 records are masked as `Nội dung chờ rà soát` because their metadata contains indicators requiring safety review; those records have no poster, description or playback sources.
+- The remaining 430 records are displayed with their existing title and category metadata.
+- The local 560-record file currently contains no poster URLs and no playable source URLs.
+- The interface displays 40 local cards at a time and supports search/category filtering. Provider pages follow the provider's own page count and page size.
+
+## Live TV
+
+- Live TV remains a separate tab.
+- The static file contains 177 channel names and groups.
+- The static file does not contain channel stream URLs; M3U import remains browser-local.
 
 ## MacCMS adapter
 
-The Pages Function at `/api/maccms` supports provider discovery, category discovery, paginated listing/search, detail lookup and health checks. Configure providers using the Pages Preview environment variable `MACCMS_PROVIDERS`, a JSON array:
+The Pages Function `/api/maccms` supports provider discovery, category discovery, paginated listing/search, detail lookup, health checks and cross-provider playback fallback.
 
-```json
-[
-  {
-    "id": "provider-id",
-    "name": "Provider name",
-    "baseUrl": "https://provider.example/api.php/provide/vod/",
-    "enabled": true,
-    "rightsVerified": false
-  }
-]
-```
+Configure providers using the Pages Preview environment variable `MACCMS_PROVIDERS` (JSON array). Provider playback is disabled unless `rightsVerified: true` is explicitly set for that provider. An API returning playable URLs does not establish distribution rights.
 
-Providers are not enabled by default. A provider can supply public metadata when enabled. Playback URLs are returned only when `rightsVerified` is explicitly true. This is a distribution-rights gate, not an API-health check. Do not set it based solely on an API response.
+### Current provider checks (2026-12-17)
+
+| Provider | API health | Reported categories | Reported total | Playback |
+|---|---:|---:|---:|---|
+| `souavzy.vip` | Failed: HTML response, not JSON | — | — | Disabled |
+| `apiyutu.com` | Passed | 25 | 232,140 | Blocked pending rights verification |
+| `lbapi9.com` | Passed | 17 | 343,680 | Blocked pending rights verification |
+
+The two working providers returned a page of 20 records each; poster metadata was present on 19/20 and 20/20 records respectively in the checked pages. Counts are provider-reported totals, not a deduplicated HGXXX total. The provider URLs were supplied as project inputs; current health was checked through the deployed Preview adapter.
 
 ### API actions
 
@@ -33,38 +45,32 @@ Providers are not enabled by default. A provider can supply public metadata when
 - `GET /api/maccms?action=list&provider=<id>&page=1&category=<type_id>&q=<keyword>`
 - `GET /api/maccms?action=detail&provider=<id>&id=<vod_id>`
 - `GET /api/maccms?action=health&provider=<id>`
+- `GET /api/maccms?action=failover&provider=<id>&title=<title>`
 
-### MacCMS protocol notes
+### Protocol notes
 
 - `ac=list` is used for category discovery.
-- Full paginated video listings use `ac=videolist` because MacCMS Provide returns playback fields on `videolist` and `detail`; `ac=list` is the compact category/list response.
+- Full paginated video listings use `ac=videolist`; MacCMS Provide's compact `ac=list` response does not contain all playback fields.
 - Detail lookup uses `ac=detail&ids=<vod_id>`.
-- The parser splits play groups on `$$$`, episodes on `#`, and splits episode label/URL at the last `$`.
+- Playback parsing splits groups on `$$$`, episodes on `#`, and splits episode label/URL at the last `$`.
 - Requests use JSON Accept, a descriptive User-Agent, a 15-second timeout and one retry after 500ms.
-- Provider IDs are namespaced: `<provider-id>:<vod_id>`. Do not merge category IDs between providers.
-- Video segments are not proxied; the browser player requests authorized HLS/MP4/DASH URLs directly.
-- HLS uses native playback where supported and hls.js otherwise. DASH uses dash.js. Playback failure advances to the next configured line; each attempt has a 12-second startup timeout.
+- IDs are namespaced as `<provider-id>:<vod_id>`; category IDs are never mixed across providers.
+- HLS/MP4/DASH media is requested directly by the browser; the Worker does not proxy video segments.
+- HLS uses native playback where supported and hls.js otherwise. DASH uses dash.js. Failed lines advance to the next candidate; verified providers can be searched for a matching-title fallback.
+- Titles with indicators of coercion, rape, hidden recording, minors or related safety concerns are masked and their playback URLs are withheld.
 
-## Catalog and Live TV
+## Preview validation still required
 
-- The original static catalog contains 560 records. It currently has no poster URLs and no playback sources.
-- The current Live TV metadata file contains 177 channel names/groups; it does not include stream URLs.
-- Browser-added source URLs and M3U imports remain local to that browser unless a persistent backend is configured.
-- Pagination is 40 cards per page for the local catalog; provider pagination follows the provider response.
+1. Open the deployed Preview on a physical iPhone using Safari.
+2. Test one authorized HLS stream and one authorized MP4 stream after the relevant provider's distribution rights are verified.
+3. Confirm `video.readyState >= 2` and `video.videoWidth > 0`.
+4. Test episode switching, line switching and automatic fallback with a deliberately unavailable test URL.
+5. Verify category filtering, search, next-page loading, poster fallback and all 177 Live TV entries.
+6. Keep Production deployments disabled until these checks pass.
 
-## Preview acceptance checklist
+## Known limitations
 
-1. Configure only providers whose metadata and media you are authorized to publish.
-2. Verify provider health and categories through `/api/maccms`.
-3. Check page 1, page 2, category filtering, search, poster fallback and detail parsing.
-4. Verify an authorized HLS and MP4 stream in Safari on a physical iPhone; confirm `readyState >= 2` and `videoWidth > 0`.
-5. Verify line switching and automatic fallback with a deliberately unavailable test URL.
-6. Verify all 177 Live TV entries remain in their own tab.
-7. Keep Production deployments disabled until these checks pass.
-
-## Current limitations
-
-- The three provider URLs previously supplied are historical inputs and are disabled by default; their present availability has not been confirmed.
-- No poster or playable URL can be synthesized from the 560 static records.
-- Rights status must be verified independently for each provider/content set before exposing playback.
-- Safari-on-iPhone playback cannot be certified from a remote deployment check; it requires a real-device test.
+- The static 560-record catalog has no playable URLs or poster images; those fields must come from a provider that is authorized to distribute the material.
+- Provider API availability and metadata coverage do not prove rights to publish or stream the videos.
+- Safari-on-iPhone playback cannot be certified by a remote deployment check; it requires a real-device test.
+- Browser-added manual sources and M3U imports are still local to that browser, not shared across users.
