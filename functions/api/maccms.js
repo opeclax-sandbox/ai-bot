@@ -119,7 +119,7 @@ function resolvePoster(raw, baseUrl) {
 }
 
 function mapItem(item, provider) {
-  const restricted = riskyTitle(item.vod_name);
+  const restricted = riskyTitle(item.vod_name) || riskyTitle(item.type_name);
   return {
     id: provider.provider_id + ":" + item.vod_id,
     sourceId: String(item.vod_id),
