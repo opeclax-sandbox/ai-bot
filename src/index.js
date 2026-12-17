@@ -1,4 +1,5 @@
 import { onRequest as handleMacCMS } from "../functions/api/maccms.js";
+import { handleVideoSources } from "../functions/api/video-sources.js";
 const json = (data, status=200) => new Response(JSON.stringify(data), {status, headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
 const html = (body, status=200) => new Response(body,{status,headers:{"content-type":"text/html; charset=utf-8","x-content-type-options":"nosniff"}});
 const id = () => crypto.randomUUID();
@@ -89,6 +90,7 @@ export default {
  async fetch(request,env) {
   const url=new URL(request.url), path=url.pathname;
   if (path === "/api/maccms" && request.method === "GET") return handleMacCMS({ request, env });
+  if (path.startsWith("/api/admin/video-sources") || path === "/api/video-catalog" || /^\\/api\\/video-sources\\/[^/]+\\/playback$/.test(path)) return handleVideoSources({ request, env });
   if(request.method==="GET" && path==="/api/health") return json({ok:true,service:"ai-bot",environment:env.APP_ENV||"unknown"});
   if(request.method==="POST" && path==="/api/telegram/webhook") {
     if(env.TELEGRAM_WEBHOOK_SECRET && request.headers.get("x-telegram-bot-api-secret-token")!==env.TELEGRAM_WEBHOOK_SECRET) return json({error:"unauthorized"},401);
