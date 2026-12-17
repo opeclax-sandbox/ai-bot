@@ -22,36 +22,4 @@
 </section>
 <footer class="foot">HGXXX PREVIEW · Catalog metadata · Multi-source player</footer></main>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script><script src="https://cdn.jsdelivr.net/npm/dashjs@latest/dist/dash.all.min.js"></script>
-<script>
-const KEY='hgxxx-preview-v2',LIVEKEY='hgxxx-live-v1';let items=[],live=[],filter='all',selected=null,playerEngine=null;
-const $=id=>document.getElementById(id),safeUrl=u=>{try{const x=new URL(u);return ['https:','http:'].includes(x.protocol)}catch{return false}};
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const save=()=>localStorage.setItem(KEY,JSON.stringify(items.filter(v=>v.localOnly||v.sources?.length)));
-const saveLive=()=>localStorage.setItem(LIVEKEY,JSON.stringify(live));
-const kind=s=>s.type&&s.type!=='auto'?s.type:((s.url||'').match(/\.m3u8($|\?)/i)?'hls':(s.url||'').match(/\.mpd($|\?)/i)?'dash':(s.url||'').match(/\.mp4($|\?)/i)?'mp4':'iframe');
-function render(){
- const q=$('search').value.toLowerCase();
- if(filter==='live'){
-  const rows=live.filter(v=>(v.name+' '+v.group).toLowerCase().includes(q));
-  $('count').textContent=rows.length+' / '+live.length+' kênh Live TV';
-  $('sourcesCount').textContent='Live TV riêng biệt';
-  $('catalog').innerHTML=rows.map((v,i)=>'<article class="tile"><div class="poster">LIVE</div><div class="tilebody"><h3>'+esc(v.name)+'</h3><div class="meta"><span>'+esc(v.group||'Chưa phân nhóm')+'</span><span>'+ (v.approved?'Đã duyệt':'Chờ duyệt')+'</span></div><span class="status">CHỜ XÁC MINH QUYỀN PHÁT</span></div></article>').join('')||'<div class="empty">Chưa có playlist M3U. Mở Quản trị để nhập playlist.</div>';
- }else{
-  const rows=items.filter(v=>(filter==='all'||(filter==='ready'&&v.sources?.length)||(filter==='pending'&&!v.sources?.length))&&[v.title,v.category,v.id].join(' ').toLowerCase().includes(q));
-  $('count').textContent=rows.length+' / '+items.length+' phim';
-  $('sourcesCount').textContent=items.reduce((n,v)=>n+(v.sources?.length||0),0)+' URL nguồn đã thêm';
-  $('catalog').innerHTML=rows.map(v=>'<article class="tile"><div class="poster">HGXXX</div><div class="tilebody"><h3>'+esc(v.title)+'</h3><div class="meta"><span>'+esc(v.category)+'</span><span>'+(v.sources?.length||0)+' nguồn</span></div><span class="status">'+(v.restricted_metadata?'RÀ SOÁT NỘI DUNG':(v.sources?.length?'CÓ NGUỒN':'CHỜ NGUỒN'))+'</span><button data-open="'+esc(v.id)+'">CHI TIẾT / NGUỒN</button></div></article>').join('')||'<div class="empty">Không tìm thấy nội dung.</div>';
- }
- $('targetVideo').innerHTML=items.map(v=>'<option value="'+esc(v.id)+'">'+esc(v.title)+'</option>').join('');
-}
-function openVideo(id){selected=items.find(v=>v.id===id);if(!selected)return;$('watch').classList.remove('hidden');$('watchTitle').textContent=selected.title;$('sourceList').innerHTML=(selected.sources||[]).map((s,i)=>'<div class="source"><div><b>'+esc(s.label||('Nguồn '+(i+1)))+'</b><br><small>'+esc(kind(s))+' · '+esc(s.url)+'</small></div><button data-play="'+i+'">PHÁT</button></div>').join('')||'<div class="empty">Chưa có URL phát cho nội dung này.</div>';$('player').innerHTML='';$('playerStatus').textContent='Chọn nguồn đã được xác minh để phát.';$('watch').scrollIntoView({behavior:'smooth'})}
-function playSource(i){const s=selected?.sources?.[i];if(!s||!safeUrl(s.url))return;$('player').innerHTML='';if(playerEngine){try{playerEngine.destroy?.()}catch{}playerEngine=null}const k=kind(s);if(k==='iframe'){const f=document.createElement('iframe');f.src=s.url;f.allow='autoplay; fullscreen; picture-in-picture';f.allowFullscreen=true;f.referrerPolicy='strict-origin-when-cross-origin';$('player').append(f)}else{const v=document.createElement('video');v.controls=true;v.playsInline=true;v.autoplay=true;$('player').append(v);if(k==='hls'&&window.Hls?.isSupported()){playerEngine=new Hls();playerEngine.loadSource(s.url);playerEngine.attachMedia(v)}else if(k==='dash'&&window.dashjs){playerEngine=dashjs.MediaPlayer().create();playerEngine.initialize(v,s.url,true)}else v.src=s.url}$('playerStatus').textContent='Đang thử nguồn: '+(s.label||k)}
-$('catalog').addEventListener('click',e=>{const b=e.target.closest('[data-open]');if(b)openVideo(b.dataset.open)});$('sourceList').addEventListener('click',e=>{const b=e.target.closest('[data-play]');if(b)playSource(+b.dataset.play)});
-$('search').oninput=render;document.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{document.querySelectorAll('[data-filter]').forEach(x=>x.classList.remove('active'));b.classList.add('active');filter=b.dataset.filter;render()});
-$('adminToggle').onclick=()=>$('admin').classList.toggle('hidden');
-$('addSource').onclick=()=>{const v=items.find(x=>x.id===$('targetVideo').value),url=$('sourceUrl').value.trim();if(!v||!safeUrl(url))return alert('Chọn phim và nhập URL HTTP(S) hợp lệ.');v.sources=v.sources||[];v.sources.push({label:$('sourceLabel').value.trim()||'Nguồn '+(v.sources.length+1),type:$('sourceType').value,url});save();render();if(selected?.id===v.id)openVideo(v.id);$('sourceUrl').value=''};
-$('m3uFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;const t=await f.text(),lines=t.split(/\r?\n/);live=[];let meta=null;for(const line of lines){if(line.startsWith('#EXTINF')){const name=line.split(',').slice(1).join(',').trim();meta={name:name||'Kênh chưa đặt tên',group:(line.match(/group-title="([^"]*)"/)||[])[1]||'Khác',logo:(line.match(/tvg-logo="([^"]*)"/)||[])[1]||'',url:''}}else if(line.trim()&&!line.startsWith('#')&&meta){meta.url=line.trim();meta.approved=false;live.push(meta);meta=null}}saveLive();$('liveStatus').textContent='Đã đọc '+live.length+' kênh. Tách riêng trong tab Live TV; tất cả đang chờ xác minh quyền phát.';if(filter==='live')render()};
-$('jsonFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const d=JSON.parse(await f.text()),a=Array.isArray(d)?d:(d.items||d.data||[]);let n=0;for(const x of a){const id=String(x.id||x.external_id||'local-'+crypto.randomUUID());if(items.some(v=>v.id===id))continue;items.push({id,title:x.title||x.name||'Nội dung mới',category:x.category||'Chưa phân loại',sources:Array.isArray(x.sources)?x.sources:[],rights_status:'pending_review',restricted_metadata:false,localOnly:true});n++}save();render();alert('Đã thêm '+n+' bản ghi.')}catch{alert('JSON không hợp lệ.')}};
-$('exportBtn').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(items,null,2)],{type:'application/json'}));a.download='hgxxx-catalog-export.json';a.click()};
-(async()=>{try{const r=await fetch('./data/catalog.json',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);const base=await r.json();const saved=JSON.parse(localStorage.getItem(KEY)||'[]');items=base.map(v=>{const old=saved.find(x=>x.id===v.id);return {...v,sources:old?.sources||[]}});for(const x of saved.filter(v=>v.localOnly))items.push(x);const lr=await fetch('./data/live-tv.json',{cache:'no-store'});if(lr.ok){const ld=await lr.json();live=Object.entries(ld.groups||{}).flatMap(([group,names])=>names.map(name=>({name,group,approved:false})));}const imported=JSON.parse(localStorage.getItem(LIVEKEY)||'[]');if(imported.length)live=imported;render()}catch(e){$('count').textContent='Không tải được catalog';$('catalog').innerHTML='<div class="empty">Lỗi tải data/catalog.json: '+esc(e.message)+'</div>'}})();
-</script></body></html>
+<script src="/app.js"></script></body></html>
