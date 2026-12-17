@@ -1,4 +1,4 @@
-import { safeExternalUrl } from './external-video.js';
+import { externalVideos, safeExternalUrl } from './external-video.js';
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
   status,
@@ -23,7 +23,9 @@ export async function catalogResponse(request, env) {
   if (!authorized(request, env)) return json({ error: 'unauthorized' }, 401);
 
   const url = new URL(request.url);
-  const limit = Math.min(100, Math.max(1, Number.parseInt(url.searchParams.get('limit') || '50', 10) || 50));
+  const resolve = url.searchParams.get('resolve') === '1';
+  const requestedLimit = Math.max(1, Number.parseInt(url.searchParams.get('limit') || (resolve ? '10' : '50'), 10) || 50);
+  const limit = Math.min(resolve ? 10 : 100, requestedLimit);
   const offset = Math.max(0, Number.parseInt(url.searchParams.get('offset') || '0', 10) || 0);
   const [rows, count] = await Promise.all([
     env.DB.prepare(
@@ -33,10 +35,15 @@ export async function catalogResponse(request, env) {
   ]);
 
   const base = (env.PUBLIC_BASE_URL || url.origin).replace(/\/+$/, '');
-  const items = (rows.results || []).map(video => {
+  const items = await Promise.all((rows.results || []).map(async video => {
     const sourceUrl = safeExternalUrl(video.external_url);
     const stored = Boolean(video.object_key);
-    const direct = stored || (sourceUrl && isDirectMedia(sourceUrl));
+    const stream = sourceUrl && (resolve || isDirectMedia(sourceUrl))
+      ? (await externalVideos(sourceUrl))[0] || null
+      : null;
+    const directUrl = stored
+      ? base + '/media/' + encodeURIComponent(video.id)
+      : (stream?.url || null);
     return {
       id: video.id,
       title: video.title,
@@ -45,19 +52,19 @@ export async function catalogResponse(request, env) {
       size_bytes: video.size_bytes ?? null,
       created_at: video.created_at,
       playback_url: base + '/watch/' + encodeURIComponent(video.id),
-      direct_url: stored
-        ? base + '/media/' + encodeURIComponent(video.id)
-        : (sourceUrl && isDirectMedia(sourceUrl) ? sourceUrl : null),
+      direct_url: directUrl,
+      stream_type: stored ? 'file' : stream ? (stream.hls ? 'hls' : 'file') : null,
       source_url: sourceUrl,
-      playable_directly: Boolean(direct),
+      playable_directly: Boolean(directUrl),
     };
-  });
+  }));
 
   return json({
     ok: true,
     total: Number(count?.total || 0),
     limit,
     offset,
+    resolve,
     items,
   });
 }
