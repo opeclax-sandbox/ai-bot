@@ -222,6 +222,76 @@ test('media streams R2 bytes with the saved MIME type or the default', async () 
   }
 });
 
+test('media supports byte ranges and seeking with accurate response headers', async () => {
+  const contents = new Uint8Array([0, 1, 2, 3, 4, 5]);
+  const meta = { size: contents.length, etag: 'etag', httpEtag: '"etag"', uploaded: new Date('2026-01-01T00:00:00Z') };
+  const calls = [];
+  const env = {
+    DB: database({ first: { object_key: 'videos/key', content_type: 'video/mp4' } }),
+    VIDEOS: {
+      async head() { return meta; },
+      async get(key, options) {
+        calls.push(options);
+        const range = options?.range;
+        return { ...meta, body: new Response(range ? contents.slice(range.offset, range.offset + range.length) : contents).body };
+      },
+    },
+  };
+  for (const [header, status, expected, contentRange] of [
+    ['bytes=1-3', 206, [1, 2, 3], 'bytes 1-3/6'],
+    ['bytes=4-', 206, [4, 5], 'bytes 4-5/6'],
+    ['bytes=-2', 206, [4, 5], 'bytes 4-5/6'],
+    ['bytes=-999999999999999999999999', 206, [0, 1, 2, 3, 4, 5], 'bytes 0-5/6'],
+    ['bytes=0-999', 206, [0, 1, 2, 3, 4, 5], 'bytes 0-5/6'],
+    ['bytes=6-', 416, [], 'bytes */6'],
+    ['bytes=-0', 416, [], 'bytes */6'],
+    ['bytes=3-1', 200, [0, 1, 2, 3, 4, 5], null],
+    ['bytes=0-1,3-4', 200, [0, 1, 2, 3, 4, 5], null],
+    ['items=0-1', 200, [0, 1, 2, 3, 4, 5], null],
+  ]) {
+    const response = await request('/media/clip', env, { headers: { range: header } });
+    assert.equal(response.status, status, header);
+    assert.equal(response.headers.get('content-range'), contentRange, header);
+    assert.equal(response.headers.get('accept-ranges'), 'bytes', header);
+    assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], expected, header);
+    if (status !== 416) assert.equal(response.headers.get('content-length'), String(expected.length), header);
+  }
+  assert.deepEqual(calls[0], { range: { offset: 1, length: 3 }, onlyIf: { etagMatches: 'etag' } });
+  const head = await request('/media/clip', env, { method: 'HEAD', headers: { range: 'bytes=1-3' } });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('content-length'), '6');
+  assert.equal(head.headers.get('etag'), '"etag"');
+  assert.equal(await head.text(), '');
+});
+
+test('media honors If-Range and avoids mixing bytes after an object replacement', async () => {
+  const meta = { size: 4, etag: 'old', httpEtag: '"old"', uploaded: new Date('2026-01-01T00:00:00Z') };
+  let changed = false;
+  const calls = [];
+  const env = {
+    DB: database({ first: { object_key: 'videos/key' } }),
+    VIDEOS: {
+      async head() { return meta; },
+      async get(key, options) {
+        calls.push(options);
+        if (changed && options) return { ...meta, etag: 'new' };
+        return { ...meta, body: new Response(options ? 'bc' : 'abcd').body };
+      },
+    },
+  };
+  for (const [ifRange, status] of [['"old"', 206], ['Thu, 01 Jan 2026 00:00:00 GMT', 206], ['"other"', 200], ['W/"old"', 200], ['Wed, 31 Dec 2025 23:59:59 GMT', 200]]) {
+    const response = await request('/media/clip', env, { headers: { range: 'bytes=1-2', 'if-range': ifRange } });
+    assert.equal(response.status, status, ifRange);
+    assert.equal(await response.text(), status === 206 ? 'bc' : 'abcd');
+  }
+  changed = true;
+  const response = await request('/media/clip', env, { headers: { range: 'bytes=1-2' } });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-range'), null);
+  assert.equal(await response.text(), 'abcd');
+  assert.equal(calls.at(-1), undefined);
+});
+
 test('media returns 404 for a missing row, an external link, and a missing object', async () => {
   for (const row of [null, { object_key: null }, { object_key: 'videos/missing' }]) {
     const lookups = [];
@@ -282,7 +352,7 @@ test('webhook saves the first URL and replies with a watch link to the saved ID'
   ]);
 });
 
-test('webhook saves a URL from a caption and replies with a relative link without a public base URL', async (t) => {
+test('webhook saves a URL from a caption and uses the webhook origin without a public base URL', async (t) => {
   const calls = mockNetwork(t, { [bot + '/sendMessage']: telegramOk });
   const DB = database();
   const url = 'http://video.example/clip';
@@ -293,7 +363,7 @@ test('webhook saves a URL from a caption and replies with a relative link withou
   }), 200, { ok: true });
 
   const [id] = DB.calls[0].args;
-  const reply = 'Đã lưu liên kết. Trang xem: /watch/' + id;
+  const reply = 'Đã lưu liên kết. Trang xem: ' + origin + '/watch/' + id;
   assert.deepEqual(calls, [sent(7, reply)]);
   assert.deepEqual(DB.calls, [
     { operation: 'run', table: 'videos', args: [id, 'Link từ Telegram', 'url', url] },
@@ -421,7 +491,7 @@ test('webhook keeps a video caption as its title and stores the supplied MIME ty
 
   const [id] = DB.calls[0].args;
   const key = 'videos/' + id;
-  const reply = 'Đã lưu video: /watch/' + id;
+  const reply = 'Đã lưu video: ' + origin + '/watch/' + id;
   assert.deepEqual(calls, [getFile, download, sent(7, reply)]);
   assert.deepEqual(put.mock.calls.map(({ arguments: [objectKey, body, options] }) => [
     objectKey, new Uint8Array(body), options,
@@ -430,6 +500,21 @@ test('webhook keeps a video caption as its title and stores the supplied MIME ty
     { operation: 'run', table: 'videos', args: [id, caption, 'telegram', key, video.file_id, 'video/webm', 1] },
     { operation: 'run', table: 'logs', args: ['42', 'Mai', caption, reply] },
   ]);
+});
+
+test('webhook uses the configured public base URL for video links and removes trailing slashes', async (t) => {
+  const calls = mockNetwork(t, {
+    [getFile.url]: fileInfo,
+    [downloadUrl]: () => new Response(new Uint8Array([42])),
+    [bot + '/sendMessage']: telegramOk,
+  });
+  const DB = database();
+  await expectJson(await webhook(videoUpdate, {
+    DB, BOT_TOKEN: 'fake-token', PUBLIC_BASE_URL: 'https://watch.example/base/',
+    VIDEOS: { async put() {} },
+  }), 200, { ok: true });
+  const [id] = DB.calls[0].args;
+  assert.deepEqual(calls.at(-1), sent(7, 'Đã lưu video: https://watch.example/base/watch/' + id));
 });
 
 for (const [name, botToken, routes, failPut, expectedCalls] of [

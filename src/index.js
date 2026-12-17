@@ -33,7 +33,7 @@ async function saveUrl(url, user, env) {
     .bind(videoId,"Link từ "+(user?.first_name||"Telegram"),"url",url).run();
   return new URL("/watch/"+videoId, env.PUBLIC_BASE_URL || "https://"+new URL("https://"+(env.PREVIEW_HOST||"")).host).toString();
 }
-async function handleTelegram(update, env) {
+async function handleTelegram(update, env, webhookUrl) {
   const msg=update.message;
   if(!msg) return;
   const user=msg.from||{};
@@ -54,7 +54,7 @@ async function handleTelegram(update, env) {
     await env.VIDEOS.put(key,bytes,{httpMetadata:{contentType:v.mime_type||"video/mp4"}});
     await env.DB.prepare("INSERT INTO videos (id,title,source_type,object_key,telegram_file_id,content_type,size_bytes) VALUES (?,?,?,?,?,?,?)")
       .bind(videoId,msg.caption||"Video từ "+(user.first_name||"Telegram"),"telegram",key,v.file_id,v.mime_type||"video/mp4",bytes.byteLength).run();
-    const base=env.PUBLIC_BASE_URL||"";
+    const base=(env.PUBLIC_BASE_URL||new URL(webhookUrl).origin).replace(/\/+$/, "");
     reply="Đã lưu video: "+base+"/watch/"+videoId;
   } else if (text) {
     const match=text.match(/https?:\/\/[^\s]+/);
@@ -62,7 +62,7 @@ async function handleTelegram(update, env) {
       const videoId=id();
       await env.DB.prepare("INSERT INTO videos (id,title,source_type,external_url) VALUES (?,?,?,?)")
         .bind(videoId,"Link từ "+(user.first_name||"Telegram"),"url",match[0]).run();
-      reply="Đã lưu liên kết. Trang xem: "+(env.PUBLIC_BASE_URL||"")+"/watch/"+videoId;
+      reply="Đã lưu liên kết. Trang xem: "+(env.PUBLIC_BASE_URL||new URL(webhookUrl).origin).replace(/\/+$/, "")+"/watch/"+videoId;
     } else reply=await askGemini(text,env);
   } else return;
   await telegram("sendMessage",env,{chat_id:msg.chat.id,text:reply});
@@ -77,6 +77,53 @@ function dashboard() {
  async function removeVideo(id){if(!confirm('Xóa video này?'))return;try{await api('/api/admin/videos/'+encodeURIComponent(id),{method:'DELETE'});load()}catch(e){alert(e.message)}}
  </script></html>`;
 }
+// A malformed or multipart range is ignored; a valid but unsatisfiable one is rejected.
+function byteRange(value, size) {
+ const match=/^bytes=(\d*)-(\d*)$/i.exec(value.trim());
+ if(!match || (!match[1] && !match[2])) return null;
+ const start=match[1] ? Number(match[1]) : null;
+ const end=match[2] ? Number(match[2]) : null;
+ if(start!==null && end!==null && start>end) return null;
+ if(size===0 || (start!==null && start>=size) || (start===null && end===0)) return false;
+ const offset=start===null ? Math.max(0,size-end) : start;
+ const last=start===null || end===null ? size-1 : Math.min(end,size-1);
+ return {offset,length:last-offset+1};
+}
+function matchesIfRange(value, object) {
+ if(!value) return true;
+ if(value.startsWith('"')) return value===object.httpEtag;
+ const date=Date.parse(value);
+ return Number.isFinite(date) && object.uploaded && Math.floor(object.uploaded.getTime()/1000)<=Math.floor(date/1000);
+}
+async function media(request, id, env) {
+ const v=await env.DB.prepare("SELECT object_key,content_type FROM videos WHERE id=?").bind(id).first();
+ if(!v?.object_key) return new Response("Not found",{status:404});
+ const rangeHeader=request.method==="GET" && request.headers.get("range");
+ let object, range=null;
+ if(rangeHeader || request.method==="HEAD") {
+   object=await env.VIDEOS.head(v.object_key);
+   if(!object) return new Response("Not found",{status:404});
+   if(rangeHeader && matchesIfRange(request.headers.get("if-range"),object)) range=byteRange(rangeHeader,object.size);
+   if(range===false) return new Response(null,{status:416,headers:{"content-range":"bytes */"+object.size,"accept-ranges":"bytes"}});
+ }
+ if(request.method!=="HEAD") {
+   if(range) {
+     const metadata=object;
+     object=await env.VIDEOS.get(v.object_key,{range,onlyIf:{etagMatches:metadata.etag}});
+     // If the object changed between head and get, return its full current representation.
+     if(object && !object.body) { range=null; object=await env.VIDEOS.get(v.object_key); }
+   } else object=await env.VIDEOS.get(v.object_key);
+   if(!object) return new Response("Not found",{status:404});
+ }
+ const headers=new Headers({"content-type":v.content_type||"video/mp4","cache-control":"public, max-age=3600","accept-ranges":"bytes"});
+ if(object.httpEtag) headers.set("etag",object.httpEtag);
+ if(object.uploaded) headers.set("last-modified",object.uploaded.toUTCString());
+ if(range) {
+   headers.set("content-range",`bytes ${range.offset}-${range.offset+range.length-1}/${object.size}`);
+   headers.set("content-length",String(range.length));
+ } else if(object.size!==undefined) headers.set("content-length",String(object.size));
+ return new Response(request.method==="HEAD"?null:object.body,{status:range?206:200,headers});
+}
 async function watch(id, env) {
  const v=await env.DB.prepare("SELECT * FROM videos WHERE id=?").bind(id).first();
  if(!v) return html("<h1>Không tìm thấy video</h1>",404);
@@ -90,7 +137,7 @@ export default {
   if(request.method==="GET" && path==="/api/health") return json({ok:true,service:"ai-bot",environment:env.APP_ENV||"unknown"});
   if(request.method==="POST" && path==="/api/telegram/webhook") {
     if(env.TELEGRAM_WEBHOOK_SECRET && request.headers.get("x-telegram-bot-api-secret-token")!==env.TELEGRAM_WEBHOOK_SECRET) return json({error:"unauthorized"},401);
-    try {await handleTelegram(await request.json(),env);return json({ok:true});} catch(e){return json({error:"webhook_failed"},500);}
+    try {await handleTelegram(await request.json(),env,request.url);return json({ok:true});} catch(e){return json({error:"webhook_failed"},500);}
   }
   if(request.method==="GET" && path==="/api/admin/overview") {
     if(!await admin(request,env)) return json({error:"unauthorized"},401);
@@ -105,13 +152,8 @@ export default {
     await env.DB.prepare("DELETE FROM videos WHERE id=?").bind(videoId).run();
     return json({ok:true});
   }
-  if(path.startsWith("/media/") && request.method==="GET") {
-    const videoId=decodeURIComponent(path.slice(7)), v=await env.DB.prepare("SELECT object_key,content_type FROM videos WHERE id=?").bind(videoId).first();
-    if(!v?.object_key) return new Response("Not found",{status:404});
-    const obj=await env.VIDEOS.get(v.object_key);
-    if(!obj) return new Response("Not found",{status:404});
-    return new Response(obj.body,{headers:{"content-type":v.content_type||"video/mp4","cache-control":"public, max-age=3600","accept-ranges":"bytes"}});
-  }
+  if(path.startsWith("/media/") && (request.method==="GET" || request.method==="HEAD"))
+    return media(request,decodeURIComponent(path.slice(7)),env);
   if(path.startsWith("/watch/") && request.method==="GET") return watch(decodeURIComponent(path.slice(7)),env);
   if(path==="/" || path==="/admin") return html(dashboard());
   return env.ASSETS.fetch(request);
