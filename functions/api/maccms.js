@@ -1,0 +1,26 @@
+const DEFAULTS=[
+ {id:"souavzy",name:"souavzy.vip",baseUrl:"https://api.souavzy.vip/api.php/provide/vod/",enabled:false,rightsVerified:false},
+ {id:"apiyutu",name:"apiyutu.com",baseUrl:"https://apiyutu.com/api.php/provide/vod/",enabled:false,rightsVerified:false},
+ {id:"lbapi9",name:"lbapi9.com",baseUrl:"https://lbapi9.com/api.php/provide/vod/",enabled:false,rightsVerified:false}
+];
+const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"public, max-age=60","x-content-type-options":"nosniff"}});
+const split=(v,sep)=>String(v||"").split(sep).map(x=>x.trim()).filter(Boolean);
+function parseLines(detail){
+ const names=split(detail.vod_play_from,"$$$"),groups=split(detail.vod_play_url,"$$$");
+ return groups.flatMap((group,gi)=>split(group,"#").map((entry,i)=>{const p=entry.lastIndexOf("$");if(p<0)return null;const url=entry.slice(p+1).trim();if(!/^https?:\/\//i.test(url))return null;return {label:(names[gi]||"线路 "+(gi+1))+" · "+(entry.slice(0,p).trim()||"第 "+(i+1)+" 集"),url,type:/\.m3u8(?:$|\?)/i.test(url)?"hls":/\.mp4(?:$|\?)/i.test(url)?"mp4":/\.mpd(?:$|\?)/i.test(url)?"dash":"auto",episode:entry.slice(0,p).trim()||"第 "+(i+1)+" 集"};})).filter(Boolean);
+}
+function providers(env){let p=DEFAULTS;try{if(env.MACCMS_PROVIDERS)p=JSON.parse(env.MACCMS_PROVIDERS)}catch{}return p.filter(x=>x.enabled&&x.id&&x.baseUrl&&/^https:\/\//i.test(x.baseUrl));}
+async function fetchJson(url){let last;for(let n=0;n<2;n++){const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),15000);try{const r=await fetch(url,{headers:{"accept":"application/json","user-agent":"HGXXX-Preview/1.0 (+MacCMS adapter)"},signal:ctrl.signal,redirect:"manual"});if(!r.ok)throw Error("Provider HTTP "+r.status);const d=await r.json();if(Number(d.code)!==1)throw Error("Provider API code "+d.code);return d}catch(e){last=e;if(n===0)await new Promise(r=>setTimeout(r,500))}finally{clearTimeout(timer)}}throw last||Error("Provider unavailable")}
+function mapItem(x,p){return {id:p.id+":"+x.vod_id,sourceId:String(x.vod_id),providerId:p.id,title:x.vod_name||"Untitled",category:x.type_name||"Uncategorized",categoryId:String(x.type_id||""),poster_url:x.vod_pic||null,year:x.vod_year||"",area:x.vod_area||"",remarks:x.vod_remarks||"",updatedAt:x.vod_time||"",rightsVerified:!!p.rightsVerified};}
+export async function onRequest({request,env}){
+ const u=new URL(request.url),action=u.searchParams.get("action")||"providers",all=providers(env);
+ if(action==="providers")return json({providers:all.map(p=>({id:p.id,name:p.name||p.id,rightsVerified:!!p.rightsVerified})),configured:all.length>0});
+ const id=u.searchParams.get("provider"),p=all.find(x=>x.id===id);if(!p)return json({error:"provider_not_configured_or_not_approved"},404);
+ try{
+  if(action==="categories"){const d=await fetchJson(p.baseUrl+"?ac=list");const cls=d.class||[];const parents=new Set(cls.map(x=>String(x.type_pid)));return json({provider:p.id,categories:cls.filter(x=>!cls.some(y=>String(y.type_pid)===String(x.type_id))).map(x=>({id:String(x.type_id),name:x.type_name,parentId:String(x.type_pid||"")}))})}
+  if(action==="list"||action==="search"){const q=new URLSearchParams({ac:"videolist",pg:String(Math.max(1,Number(u.searchParams.get("page")||1))),pagesize:"20"});if(u.searchParams.get("category"))q.set("t",u.searchParams.get("category"));if(u.searchParams.get("q"))q.set("wd",u.searchParams.get("q"));const d=await fetchJson(p.baseUrl+"?"+q);return json({provider:p.id,page:Number(d.page||1),pageCount:Number(d.pagecount||1),total:Number(d.total||0),limit:Number(d.limit||20),items:(d.list||[]).map(x=>mapItem(x,p))})}
+  if(action==="detail"){const vodId=u.searchParams.get("id");if(!/^\d+$/.test(vodId||""))return json({error:"invalid_video_id"},400);const d=await fetchJson(p.baseUrl+"?ac=detail&ids="+encodeURIComponent(vodId));const x=(d.list||[])[0];if(!x)return json({error:"not_found"},404);return json({item:mapItem(x,p),description:x.vod_content||x.vod_blurb||"",sources:p.rightsVerified?parseLines(x):[],episodes:p.rightsVerified?parseLines(x):[],playbackEnabled:!!p.rightsVerified})}
+  if(action==="health"){const d=await fetchJson(p.baseUrl+"?ac=list");return json({ok:true,provider:p.id,categories:(d.class||[]).length})}
+  return json({error:"unknown_action"},400);
+ }catch(e){return json({error:"provider_unavailable",provider:p.id,message:String(e.message||e)},502)}
+}
