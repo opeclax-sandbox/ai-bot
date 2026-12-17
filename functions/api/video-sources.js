@@ -1,4 +1,4 @@
-const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff"}});
+const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff","access-control-allow-origin":"*","access-control-allow-methods":"GET, POST, PATCH, OPTIONS","access-control-allow-headers":"authorization, content-type"}});
 const uuid=()=>crypto.randomUUID();
 const blocked=/(强奸|诱奸|轮奸|迷奸|被迫|强迫|偷拍|偷录|隐秘拍摄|未成年|幼女|儿童|萝莉|乱伦|incest|rape|forced|non[- ]?consensual|hidden camera|secretly recorded|underage|minor)/i;
 const providers=new Set(["hxx","hcclip","clipviet","kinostream"]);
@@ -43,6 +43,7 @@ async function importSources(request,env,who){
  return json({ok:true,inserted:inserted.length,duplicate_or_invalid:duplicates.length,source_ids:inserted},201);
 }
 export async function handleVideoSources({request,env}){
+ if(request.method==="OPTIONS")return new Response(null,{status:204,headers:{"access-control-allow-origin":"*","access-control-allow-methods":"GET, POST, PATCH, OPTIONS","access-control-allow-headers":"authorization, content-type","access-control-max-age":"86400"}});
  const url=new URL(request.url),path=url.pathname;
  if(!env.DB)return json({error:"database_unavailable"},503);
  if(path==="/api/video-catalog"&&request.method==="GET"){
