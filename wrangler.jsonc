@@ -6,7 +6,7 @@
   "workers_dev": true,
   "preview_urls": true,
   "assets": { "directory": "./public", "binding": "ASSETS", "not_found_handling": "single-page-application" },
-  "d1_databases": [{ "binding": "DB", "database_name": "ai-bot-preview", "database_id": "REPLACE_AFTER_D1_CREATE" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "ai-bot-preview", "database_id": "a80127ec-7138-44de-bcad-1ea0cc7b0443" }],
   "r2_buckets": [{ "binding": "VIDEOS", "bucket_name": "ai-bot-preview-videos" }],
   "vars": { "APP_ENV": "preview", "MAX_UPLOAD_BYTES": "20971520" }
 }
