@@ -25,11 +25,12 @@ This repository branch is intended for Preview only. Do not deploy to production
 - `POST /api/telegram/webhook`
 - `GET /api/admin/overview` (Bearer token)
 - `GET /api/catalog?limit=50&offset=0` (Bearer `ADMIN_TOKEN`; returns stable `playback_url`, `direct_url`, and source metadata for HGXXX)
+- `GET /api/catalog?resolve=1&limit=10` (Bearer `ADMIN_TOKEN`; resolves supported 51cg/HC.Clip pages to direct MP4/HLS URLs, with a maximum of 10 upstream resolutions per request)
 - `DELETE /api/admin/videos/:id` (Bearer token)
 - `GET /watch/:id`
 - `GET /media/:id`
 
-The authenticated catalog API returns up to 100 records per page for HGXXX integration. Stored videos support byte-range requests for playback and seeking. Direct MP4, WebM, OGV and HLS links, supported 51cg article links, and HC.Clip watch links can play on the watch page. The original source link remains available. External playback depends on the source allowing browser access (including CORS for HLS).
+The authenticated catalog API returns up to 100 records per page for HGXXX integration; when `resolve=1` is supplied, it resolves up to 10 supported provider pages per request. Stored videos support byte-range requests for playback and seeking. Direct MP4, WebM, OGV and HLS links, supported 51cg article links, and HC.Clip watch links can play on the watch page. The original source link remains available. External playback depends on the source allowing browser access (including CORS for HLS).
 
 ## Current limitations
 - Telegram Bot API file download is limited by Telegram's hosted Bot API; large files need a separately operated Local Bot API Server or another upload path.
