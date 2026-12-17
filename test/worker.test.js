@@ -1,0 +1,370 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import worker from '../src/index.js';
+
+const origin = 'https://preview.example';
+const bot = 'https://api.telegram.org/botfake-token';
+const downloadUrl = 'https://api.telegram.org/file/botfake-token/clips/file';
+const telegramOk = () => Response.json({ ok: true, result: {} });
+
+function request(path, env = {}, options) {
+  return worker.fetch(new Request(new URL(path, origin), options), env);
+}
+
+async function expectJson(response, status, body) {
+  assert.equal(response.status, status);
+  assert.match(response.headers.get('content-type'), /^application\/json\b/);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await response.json(), body);
+}
+
+function database({ first = null, rows = {}, events = [] } = {}) {
+  const calls = [];
+  return {
+    calls,
+    prepare(sql) {
+      const table = sql.match(/\b(?:FROM|INTO)\s+(\w+)/i)?.[1];
+      let args = [];
+      const record = (operation) => {
+        calls.push({ operation, table, args });
+        events.push(operation + ':' + table);
+      };
+      return {
+        bind(...values) {
+          args = values;
+          return this;
+        },
+        async first() {
+          record('first');
+          return first;
+        },
+        async all() {
+          record('all');
+          return rows[table] ?? {};
+        },
+        async run() {
+          record('run');
+          return { success: true };
+        },
+      };
+    },
+  };
+}
+
+function webhook(update, env, headers) {
+  return request('/api/telegram/webhook', env, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(update),
+  });
+}
+
+function message(fields) {
+  return { message: { chat: { id: 7 }, from: { id: 42, first_name: 'Mai' }, ...fields } };
+}
+
+function mockNetwork(t, routes = {}) {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({
+      url,
+      method: options?.method ?? 'GET',
+      body: options?.body && JSON.parse(options.body),
+    });
+    if (!Object.hasOwn(routes, url)) throw new Error('Unexpected network request: ' + url);
+    return routes[url]();
+  });
+  return calls;
+}
+
+function sent(chatId, text) {
+  return { url: bot + '/sendMessage', method: 'POST', body: { chat_id: chatId, text } };
+}
+
+test('health reports the environment and defaults to unknown', async () => {
+  for (const [env, environment] of [[{ APP_ENV: 'preview' }, 'preview'], [{}, 'unknown']]) {
+    await expectJson(await request('/api/health', env), 200, { ok: true, service: 'ai-bot', environment });
+  }
+});
+
+test('dashboard is served at both entry points and other paths reach the asset binding', async () => {
+  for (const path of ['/', '/admin']) {
+    const response = await request(path);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /^text\/html\b/);
+    const page = await response.text();
+    assert.match(page, /AI BOT \/ CONTROL/);
+    assert.match(page, /id="token" type="password"/);
+    assert.match(page, /Nhật ký Telegram/);
+  }
+
+  const incoming = new Request(origin + '/assets/icon.svg?v=1');
+  const outgoing = new Response('<svg/>', { headers: { 'content-type': 'image/svg+xml' } });
+  const ASSETS = { fetch: (forwarded) => {
+    assert.equal(forwarded, incoming);
+    return outgoing;
+  } };
+  assert.equal(await worker.fetch(incoming, { ASSETS }), outgoing);
+});
+
+test('admin reads and deletes require a configured token before accessing storage', async () => {
+  const DB = database();
+  for (const [path, method] of [
+    ['/api/admin/overview', 'GET'],
+    ['/api/admin/videos/example', 'DELETE'],
+  ]) {
+    for (const [env, headers] of [
+      [{ ADMIN_TOKEN: 'admin' }, {}],
+      [{ ADMIN_TOKEN: 'admin' }, { authorization: 'Bearer wrong' }],
+      [{}, { authorization: 'Bearer admin' }],
+    ]) {
+      await expectJson(await request(path, { ...env, DB }, { method, headers }), 401, { error: 'unauthorized' });
+    }
+  }
+  assert.deepEqual(DB.calls, []);
+});
+
+test('admin overview returns rows and reports bot configuration', async () => {
+  const videos = [{ id: 'v1', title: 'Clip', source_type: 'url' }];
+  const logs = [{ user_name: 'Mai', content: 'Hello', reply: 'Hi' }];
+  const DB = database({ rows: { videos: { results: videos }, logs: { results: logs } } });
+  const env = { ADMIN_TOKEN: 'admin', BOT_TOKEN: 'fake-token', DB };
+  await expectJson(await request('/api/admin/overview', env, {
+    headers: { authorization: 'bearer admin' },
+  }), 200, { videos, logs, botConfigured: true });
+
+  await expectJson(await request('/api/admin/overview?token=admin', {
+    ADMIN_TOKEN: 'admin',
+    DB: database(),
+  }), 200, { videos: [], logs: [], botConfigured: false });
+});
+
+test('admin delete removes the stored object before the row and decodes the video ID', async () => {
+  const events = [];
+  const DB = database({ first: { object_key: 'videos/object' }, events });
+  const env = { ADMIN_TOKEN: 'admin', DB, VIDEOS: { delete: async (key) => events.push(key) } };
+
+  await expectJson(await request('/api/admin/videos/a%2Fb', env, {
+    method: 'DELETE',
+    headers: { authorization: 'Bearer admin' },
+  }), 200, { ok: true });
+
+  assert.deepEqual(events, ['first:videos', 'videos/object', 'run:videos']);
+  assert.deepEqual(DB.calls.map(({ args }) => args), [['a/b'], ['a/b']]);
+});
+
+test('admin delete handles external links and missing rows without accessing R2', async () => {
+  for (const [row, status, body, operations] of [
+    [{ object_key: null }, 200, { ok: true }, ['first', 'run']],
+    [null, 404, { error: 'not_found' }, ['first']],
+  ]) {
+    const DB = database({ first: row });
+    await expectJson(await request('/api/admin/videos/link', { ADMIN_TOKEN: 'admin', DB }, {
+      method: 'DELETE',
+      headers: { authorization: 'Bearer admin' },
+    }), status, body);
+    assert.deepEqual(DB.calls.map(({ operation }) => operation), operations);
+  }
+});
+
+test('watch pages render stored videos and escape external titles and links', async () => {
+  const stored = database({ first: { title: 'Stored clip', object_key: 'videos/stored' } });
+  const player = await request('/watch/a%2Fb', { DB: stored });
+  assert.equal(player.status, 200);
+  assert.equal(player.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(await player.text(), /<video\b[^>]*src="\/media\/a%2Fb"/);
+  assert.deepEqual(stored.calls[0].args, ['a/b']);
+
+  const external = database({ first: {
+    title: `Mai's "A & B" <clip>`,
+    external_url: 'https://video.example/watch?v=1&lang=vi',
+  } });
+  const link = await request('/watch/external', { DB: external });
+  assert.equal(link.status, 200);
+  const page = await link.text();
+  assert.ok(page.includes('<h1>Mai&#39;s &quot;A &amp; B&quot; &lt;clip&gt;</h1>'));
+  assert.ok(page.includes('href="https://video.example/watch?v=1&amp;lang=vi" rel="noopener noreferrer"'));
+  assert.doesNotMatch(page, /<video\b/);
+
+  assert.equal((await request('/watch/missing', { DB: database() })).status, 404);
+});
+
+test('media streams R2 bytes with the saved MIME type or the default', async () => {
+  const contents = new Uint8Array([0, 1, 128, 255]);
+  for (const [contentType, expected] of [['video/webm', 'video/webm'], [null, 'video/mp4']]) {
+    const DB = database({ first: { object_key: 'videos/key', content_type: contentType } });
+    const VIDEOS = { async get(key) {
+      assert.equal(key, 'videos/key');
+      return { body: new Response(contents).body };
+    } };
+    const response = await request('/media/a%20b', { DB, VIDEOS });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), expected);
+    assert.equal(response.headers.get('cache-control'), 'public, max-age=3600');
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), contents);
+    assert.deepEqual(DB.calls[0].args, ['a b']);
+  }
+});
+
+test('media returns 404 for a missing row, an external link, and a missing object', async () => {
+  for (const row of [null, { object_key: null }, { object_key: 'videos/missing' }]) {
+    const lookups = [];
+    const response = await request('/media/missing', {
+      DB: database({ first: row }),
+      VIDEOS: { async get(key) { lookups.push(key); return null; } },
+    });
+    assert.equal(response.status, 404);
+    assert.deepEqual(lookups, row?.object_key ? ['videos/missing'] : []);
+  }
+});
+
+test('webhook enforces the configured secret before parsing and acknowledges irrelevant updates', async (t) => {
+  const calls = mockNetwork(t);
+  const DB = database();
+  const env = { DB, TELEGRAM_WEBHOOK_SECRET: 'secret' };
+  const invalid = (headers) => request('/api/telegram/webhook', env, {
+    method: 'POST',
+    headers,
+    body: '{',
+  });
+
+  await expectJson(await invalid(), 401, { error: 'unauthorized' });
+  await expectJson(await invalid({ 'x-telegram-bot-api-secret-token': 'wrong' }), 401, { error: 'unauthorized' });
+  const headers = { 'x-telegram-bot-api-secret-token': 'secret' };
+  await expectJson(await invalid(headers), 500, { error: 'webhook_failed' });
+  await expectJson(await webhook({ callback_query: {} }, env, headers), 200, { ok: true });
+  await expectJson(await webhook(message({ photo: [] }), { DB }), 200, { ok: true });
+  assert.deepEqual(calls, []);
+  assert.deepEqual(DB.calls, []);
+});
+
+test('webhook answers /start without requesting Gemini and logs the reply', async (t) => {
+  const calls = mockNetwork(t, { [bot + '/sendMessage']: telegramOk });
+  const DB = database();
+  const command = '/start';
+  const response = await webhook(message({ text: command }), { DB, BOT_TOKEN: 'fake-token', GEMINI_API_KEY: 'unused' });
+  await expectJson(response, 200, { ok: true });
+  const reply = 'AI Bot đã sẵn sàng. Gửi câu hỏi, URL hoặc video (tối đa 20 MB).';
+  assert.deepEqual(calls, [sent(7, reply)]);
+  assert.deepEqual(DB.calls, [{ operation: 'run', table: 'logs', args: ['42', 'Mai', command, reply] }]);
+});
+
+test('webhook saves the first URL and replies with a watch link to the saved ID', async (t) => {
+  const calls = mockNetwork(t, { [bot + '/sendMessage']: telegramOk });
+  const DB = database();
+  const text = 'Watch https://video.example/clip or http://video.example/other';
+  const response = await webhook(message({ text }), { DB, BOT_TOKEN: 'fake-token', PUBLIC_BASE_URL: origin });
+  await expectJson(response, 200, { ok: true });
+  const [video] = DB.calls;
+  const [id] = video.args;
+  assert.match(id, /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i);
+  const reply = 'Đã lưu liên kết. Trang xem: ' + origin + '/watch/' + id;
+  assert.deepEqual(calls, [sent(7, reply)]);
+  assert.deepEqual(DB.calls, [
+    { operation: 'run', table: 'videos', args: [id, 'Link từ Mai', 'url', 'https://video.example/clip'] },
+    { operation: 'run', table: 'logs', args: ['42', 'Mai', text, reply] },
+  ]);
+});
+
+const gemini = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=fake%2Bkey';
+
+test('webhook sends Gemini the full prompt, joins reply parts, and bounds stored logs', async (t) => {
+  const prompt = 'x'.repeat(4001);
+  const part = 'y'.repeat(4000);
+  const calls = mockNetwork(t, {
+    [gemini]: () => Response.json({ candidates: [{ content: { parts: [{ text: part }, {}, { text: '!' }] } }] }),
+    [bot + '/sendMessage']: telegramOk,
+  });
+  const DB = database();
+  await expectJson(await webhook(message({ text: prompt, from: undefined }), {
+    DB, BOT_TOKEN: 'fake-token', GEMINI_API_KEY: 'fake+key',
+  }), 200, { ok: true });
+  assert.deepEqual(calls, [
+    { url: gemini, method: 'POST', body: { contents: [{ parts: [{ text: prompt }] }] } },
+    sent(7, part + '!'),
+  ]);
+  assert.deepEqual(DB.calls, [
+    { operation: 'run', table: 'logs', args: ['', 'Telegram user', prompt.slice(0, 4000), part] },
+  ]);
+});
+
+for (const [name, key, reply] of [
+  ['Gemini is unconfigured', undefined, 'AI chưa được cấu hình.'],
+  ['Gemini has no candidates', 'fake+key', 'Không có phản hồi.'],
+]) {
+  test('webhook sends a fallback when ' + name, async (t) => {
+    const calls = mockNetwork(t, {
+      [gemini]: () => Response.json({ candidates: [] }),
+      [bot + '/sendMessage']: telegramOk,
+    });
+    const DB = database();
+    await expectJson(await webhook(message({ text: 'Question' }), {
+      DB, BOT_TOKEN: 'fake-token', GEMINI_API_KEY: key,
+    }), 200, { ok: true });
+    assert.deepEqual(calls.map(({ url }) => url), key ? [gemini, bot + '/sendMessage'] : [bot + '/sendMessage']);
+    assert.deepEqual(calls.at(-1), sent(7, reply));
+    assert.deepEqual(DB.calls[0].args, ['42', 'Mai', 'Question', reply]);
+  });
+}
+
+for (const [name, failingUrl] of [['Gemini', gemini], ['Telegram sendMessage', bot + '/sendMessage']]) {
+  test(name + ' failure returns the webhook error without recording a delivered reply', async (t) => {
+    const calls = mockNetwork(t, {
+      [gemini]: () => new Response(null, { status: 503 }),
+      [bot + '/sendMessage']: () => Response.json({ ok: false, description: 'Unavailable' }),
+    });
+    const DB = database();
+    await expectJson(await webhook(message({ text: 'Question' }), {
+      DB, BOT_TOKEN: 'fake-token', GEMINI_API_KEY: failingUrl === gemini ? 'fake+key' : undefined,
+    }), 500, { error: 'webhook_failed' });
+    assert.deepEqual(calls.map(({ url }) => url), [failingUrl]);
+    assert.deepEqual(DB.calls, []);
+  });
+}
+
+const getFile = { url: bot + '/getFile', method: 'POST', body: { file_id: 'telegram-file' } };
+const download = { url: downloadUrl, method: 'GET', body: undefined };
+const videoUpdate = message({ video: { file_id: 'telegram-file' } });
+const fileInfo = () => Response.json({ ok: true, result: { file_path: 'clips/file' } });
+
+test('webhook accepts a video exactly at the byte limit and stores matching metadata', async (t) => {
+  const contents = new Uint8Array([0, 128, 255]);
+  const calls = mockNetwork(t, {
+    [getFile.url]: fileInfo,
+    [downloadUrl]: () => new Response(contents),
+    [bot + '/sendMessage']: telegramOk,
+  });
+  const writes = [];
+  const DB = database();
+  const response = await webhook(videoUpdate, {
+    DB, BOT_TOKEN: 'fake-token', MAX_UPLOAD_BYTES: '3', PUBLIC_BASE_URL: origin,
+    VIDEOS: { async put(key, body, options) { writes.push({ key, body: new Uint8Array(body), options }); } },
+  });
+  await expectJson(response, 200, { ok: true });
+  const [id] = DB.calls[0].args;
+  const key = 'videos/' + id;
+  const reply = 'Đã lưu video: ' + origin + '/watch/' + id;
+  assert.deepEqual(calls, [getFile, download, sent(7, reply)]);
+  assert.deepEqual(writes, [{ key, body: contents, options: { httpMetadata: { contentType: 'video/mp4' } } }]);
+  assert.deepEqual(DB.calls, [
+    { operation: 'run', table: 'videos', args: [id, 'Video từ Mai', 'telegram', key, 'telegram-file', 'video/mp4', 3] },
+    { operation: 'run', table: 'logs', args: ['42', 'Mai', '', reply] },
+  ]);
+});
+
+for (const [name, fileResponse] of [
+  ['download fails', () => new Response(null, { status: 502 })],
+  ['download is one byte over the limit', () => new Response(new Uint8Array(4))],
+]) {
+  test('webhook does not store a video or reply when the ' + name, async (t) => {
+    const calls = mockNetwork(t, { [getFile.url]: fileInfo, [downloadUrl]: fileResponse });
+    const put = t.mock.fn();
+    const DB = database();
+    await expectJson(await webhook(videoUpdate, {
+      DB, BOT_TOKEN: 'fake-token', MAX_UPLOAD_BYTES: '3', VIDEOS: { put },
+    }), 500, { error: 'webhook_failed' });
+    assert.deepEqual(calls, [getFile, download]);
+    assert.equal(put.mock.callCount(), 0);
+    assert.deepEqual(DB.calls, []);
+  });
+}
