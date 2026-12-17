@@ -167,6 +167,22 @@ test('admin delete handles external links and missing rows without accessing R2'
   }
 });
 
+test('admin delete preserves the database row if R2 deletion fails', async () => {
+  const DB = database({ first: { object_key: 'videos/key' } });
+  const unavailable = new Error('R2 unavailable');
+
+  await assert.rejects(request('/api/admin/videos/clip', {
+    ADMIN_TOKEN: 'admin',
+    DB,
+    VIDEOS: { async delete() { throw unavailable; } },
+  }, {
+    method: 'DELETE',
+    headers: { authorization: 'Bearer admin' },
+  }), (error) => error === unavailable);
+
+  assert.deepEqual(DB.calls, [{ operation: 'first', table: 'videos', args: ['clip'] }]);
+});
+
 test('watch pages render stored videos and escape external titles and links', async () => {
   const stored = database({ first: { title: 'Stored clip', object_key: 'videos/stored' } });
   const player = await request('/watch/a%2Fb', { DB: stored });
@@ -263,6 +279,25 @@ test('webhook saves the first URL and replies with a watch link to the saved ID'
   assert.deepEqual(DB.calls, [
     { operation: 'run', table: 'videos', args: [id, 'Link từ Mai', 'url', 'https://video.example/clip'] },
     { operation: 'run', table: 'logs', args: ['42', 'Mai', text, reply] },
+  ]);
+});
+
+test('webhook saves a URL from a caption and replies with a relative link without a public base URL', async (t) => {
+  const calls = mockNetwork(t, { [bot + '/sendMessage']: telegramOk });
+  const DB = database();
+  const url = 'http://video.example/clip';
+  const caption = 'Watch ' + url;
+
+  await expectJson(await webhook(message({ caption, from: undefined }), {
+    DB, BOT_TOKEN: 'fake-token',
+  }), 200, { ok: true });
+
+  const [id] = DB.calls[0].args;
+  const reply = 'Đã lưu liên kết. Trang xem: /watch/' + id;
+  assert.deepEqual(calls, [sent(7, reply)]);
+  assert.deepEqual(DB.calls, [
+    { operation: 'run', table: 'videos', args: [id, 'Link từ Telegram', 'url', url] },
+    { operation: 'run', table: 'logs', args: ['', 'Telegram user', caption, reply] },
   ]);
 });
 
@@ -365,6 +400,59 @@ for (const [name, fileResponse] of [
     }), 500, { error: 'webhook_failed' });
     assert.deepEqual(calls, [getFile, download]);
     assert.equal(put.mock.callCount(), 0);
+    assert.deepEqual(DB.calls, []);
+  });
+}
+
+test('webhook keeps a video caption as its title and stores the supplied MIME type', async (t) => {
+  const calls = mockNetwork(t, {
+    [getFile.url]: fileInfo,
+    [downloadUrl]: () => new Response(new Uint8Array([42])),
+    [bot + '/sendMessage']: telegramOk,
+  });
+  const DB = database();
+  const put = t.mock.fn();
+  const caption = 'Source: https://video.example/clip';
+  const video = { file_id: 'telegram-file', mime_type: 'video/webm' };
+
+  await expectJson(await webhook(message({ caption, video }), {
+    DB, BOT_TOKEN: 'fake-token', VIDEOS: { put },
+  }), 200, { ok: true });
+
+  const [id] = DB.calls[0].args;
+  const key = 'videos/' + id;
+  const reply = 'Đã lưu video: /watch/' + id;
+  assert.deepEqual(calls, [getFile, download, sent(7, reply)]);
+  assert.deepEqual(put.mock.calls.map(({ arguments: [objectKey, body, options] }) => [
+    objectKey, new Uint8Array(body), options,
+  ]), [[key, new Uint8Array([42]), { httpMetadata: { contentType: 'video/webm' } }]]);
+  assert.deepEqual(DB.calls, [
+    { operation: 'run', table: 'videos', args: [id, caption, 'telegram', key, video.file_id, 'video/webm', 1] },
+    { operation: 'run', table: 'logs', args: ['42', 'Mai', caption, reply] },
+  ]);
+});
+
+for (const [name, botToken, routes, failPut, expectedCalls] of [
+  ['the bot token is missing', undefined, {}, false, []],
+  ['Telegram cannot resolve the file', 'fake-token', {
+    [getFile.url]: () => Response.json({ ok: false, description: 'File not found' }),
+  }, false, [getFile]],
+  ['R2 rejects the upload', 'fake-token', {
+    [getFile.url]: fileInfo,
+    [downloadUrl]: () => new Response(new Uint8Array([42])),
+  }, true, [getFile, download]],
+]) {
+  test('webhook does not save metadata or send a reply when ' + name, async (t) => {
+    const calls = mockNetwork(t, routes);
+    const DB = database();
+    const put = t.mock.fn(async () => { throw new Error('R2 unavailable'); });
+
+    await expectJson(await webhook(videoUpdate, {
+      DB, BOT_TOKEN: botToken, VIDEOS: { put },
+    }), 500, { error: 'webhook_failed' });
+
+    assert.deepEqual(calls, expectedCalls);
+    assert.equal(put.mock.callCount(), failPut ? 1 : 0);
     assert.deepEqual(DB.calls, []);
   });
 }

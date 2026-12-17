@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import worker from '../src/index.js';
 
 const migration = readFileSync(new URL('../migrations/0001_init.sql', import.meta.url), 'utf8');
 
@@ -51,4 +52,36 @@ test('logs receive increasing IDs and timestamps and require content', (t) => {
   assert.equal(earliest.reply, 'First reply');
   assert.match(latest.created_at, /^\d{4}-\d{2}-\d{2} /);
   assert.throws(() => insert.run('42', 'Mai', null, null), /NOT NULL constraint failed/);
+});
+
+test('admin overview returns the newest 100 videos and 50 logs from the migrated schema', async (t) => {
+  const db = migrate(t);
+  const insertVideo = db.prepare(
+    'INSERT INTO videos (id, title, source_type, created_at) VALUES (?, ?, ?, ?)',
+  );
+  // Insert in reverse timestamp order so insertion order cannot satisfy the video query.
+  for (let i = 101; i >= 0; i--) {
+    const createdAt = new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString();
+    insertVideo.run('video-' + i, 'Clip ' + i, 'upload', createdAt);
+  }
+
+  const insertLog = db.prepare('INSERT INTO logs (content, created_at) VALUES (?, ?)');
+  for (let i = 0; i < 52; i++) insertLog.run('message-' + i, '2026-01-01 00:00:00');
+
+  const response = await worker.fetch(new Request('https://preview.example/api/admin/overview', {
+    headers: { authorization: 'Bearer admin' },
+  }), {
+    ADMIN_TOKEN: 'admin',
+    DB: {
+      prepare(sql) {
+        const statement = db.prepare(sql);
+        return { all: async () => ({ results: statement.all() }) };
+      },
+    },
+  });
+
+  assert.equal(response.status, 200);
+  const { videos, logs } = await response.json();
+  assert.deepEqual(videos.map(({ id }) => id), Array.from({ length: 100 }, (_, i) => 'video-' + (101 - i)));
+  assert.deepEqual(logs.map(({ content }) => content), Array.from({ length: 50 }, (_, i) => 'message-' + (51 - i)));
 });
