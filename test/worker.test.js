@@ -87,16 +87,24 @@ test('health reports the environment and defaults to unknown', async () => {
   }
 });
 
-test('dashboard is served at both entry points and other paths reach the asset binding', async () => {
-  for (const path of ['/', '/admin']) {
-    const response = await request(path);
-    assert.equal(response.status, 200);
-    assert.match(response.headers.get('content-type'), /^text\/html\b/);
-    const page = await response.text();
-    assert.match(page, /AI BOT \/ CONTROL/);
-    assert.match(page, /id="token" type="password"/);
-    assert.match(page, /Nhật ký Telegram/);
-  }
+test('public preview and admin dashboard are served separately and assets are forwarded', async () => {
+  const publicPage = await request('/');
+  assert.equal(publicPage.status, 200);
+  assert.match(publicPage.headers.get('content-type'), /^text\/html\b/);
+  const landing = await publicPage.text();
+  assert.match(landing, /HGXXX Preview/);
+  assert.match(landing, /560 mục đang chờ xác minh/);
+  assert.match(landing, /Production chưa thay đổi/);
+  assert.match(landing, /không có tệp media/);
+  assert.doesNotMatch(landing, /<video\b/);
+
+  const adminPage = await request('/admin');
+  assert.equal(adminPage.status, 200);
+  assert.match(adminPage.headers.get('content-type'), /^text\/html\b/);
+  const dashboard = await adminPage.text();
+  assert.match(dashboard, /AI BOT \/ CONTROL/);
+  assert.match(dashboard, /id="token" type="password"/);
+  assert.match(dashboard, /Nhật ký Telegram/);
 
   const incoming = new Request(origin + '/assets/icon.svg?v=1');
   const outgoing = new Response('<svg/>', { headers: { 'content-type': 'image/svg+xml' } });
