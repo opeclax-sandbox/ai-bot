@@ -18,17 +18,18 @@ This repository branch is intended for Preview only. Do not deploy to production
 4. Apply schema: `npx wrangler d1 migrations apply ai-bot-preview --remote`.
 5. Add secrets: `npx wrangler secret put BOT_TOKEN`, `GEMINI_API_KEY`, `ADMIN_TOKEN`, and `TELEGRAM_WEBHOOK_SECRET`.
 6. Set `PUBLIC_BASE_URL` to the Worker Preview URL and configure the Telegram webhook with that URL plus the secret token. If unset, watch links use the webhook request origin.
-7. Run `npm run dev` locally, then `npm run typecheck`. Deploy only to the preview target after account resources are configured.
+7. Run `npm run dev` locally, then `npm run typecheck` and `npm test`. Deploy only to the preview target after account resources are configured.
 
 ## API
 - `GET /api/health`
 - `POST /api/telegram/webhook`
 - `GET /api/admin/overview` (Bearer token)
+- `GET /api/catalog?limit=50&offset=0` (Bearer `ADMIN_TOKEN`; returns stable `playback_url`, `direct_url`, and source metadata for HGXXX)
 - `DELETE /api/admin/videos/:id` (Bearer token)
 - `GET /watch/:id`
 - `GET /media/:id`
 
-Stored videos support byte-range requests for playback and seeking. Direct MP4, WebM, OGV and HLS links, supported 51cg article links, and HC.Clip watch links can play on the watch page. The original source link remains available. External playback depends on the source allowing browser access (including CORS for HLS).
+The authenticated catalog API returns up to 100 records per page for HGXXX integration. Stored videos support byte-range requests for playback and seeking. Direct MP4, WebM, OGV and HLS links, supported 51cg article links, and HC.Clip watch links can play on the watch page. The original source link remains available. External playback depends on the source allowing browser access (including CORS for HLS).
 
 ## Current limitations
 - Telegram Bot API file download is limited by Telegram's hosted Bot API; large files need a separately operated Local Bot API Server or another upload path.
