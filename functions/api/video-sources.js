@@ -1,0 +1,103 @@
+const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff"}});
+const uuid=()=>crypto.randomUUID();
+const blocked=/(强奸|诱奸|轮奸|迷奸|被迫|强迫|偷拍|偷录|隐秘拍摄|未成年|幼女|儿童|萝莉|乱伦|incest|rape|forced|non[- ]?consensual|hidden camera|secretly recorded|underage|minor)/i;
+const providers=new Set(["hxx","hcclip","clipviet","kinostream"]);
+const https=(v)=>typeof v==="string"&&/^https:\/\//i.test(v);
+async function isAdmin(request,env){
+ const token=request.headers.get("authorization")?.replace(/^Bearer\s+/i,"");
+ return Boolean(env.ADMIN_TOKEN&&token&&token===env.ADMIN_TOKEN);
+}
+const actor=(env)=>String(env.ADMIN_ACTOR_ID||"preview-admin");
+async function event(env,sourceId,actorId,type,before,after,reason){
+ await env.DB.prepare("INSERT INTO video_source_events (id,source_id,actor_id,event_type,before_json,after_json,reason) VALUES (?,?,?,?,?,?,?)")
+ .bind(uuid(),sourceId,actorId,type,before?JSON.stringify(before):null,after?JSON.stringify(after):null,reason||null).run();
+}
+async function rightsEligible(env,sourceId){
+ const row=await env.DB.prepare("SELECT * FROM video_rights WHERE source_id=? AND rights_status='verified' ORDER BY verified_at DESC LIMIT 1").bind(sourceId).first();
+ if(!row)return false;
+ return Number(row.distribution_rights_verified)===1&&Number(row.age_verified)===1&&Number(row.consent_verified)===1
+  &&Boolean(row.distribution_evidence_ref)&&Boolean(row.age_evidence_ref)&&Boolean(row.consent_evidence_ref)
+  &&Boolean(row.verified_by)&&Boolean(row.verified_at)&&Date.parse(row.valid_until)>Date.now();
+}
+function unsafe(row){return blocked.test([row.title,row.description,row.category].filter(Boolean).join(" "));}
+async function importSources(request,env,who){
+ let body;try{body=await request.json();}catch{return json({error:"invalid_json"},400);}
+ const provider=String(body.provider||"");
+ if(!providers.has(provider)||!Array.isArray(body.records)||body.records.length>500)return json({error:"invalid_provider_or_records"},400);
+ const inserted=[],duplicates=[];
+ for(const item of body.records){
+  if(!item||typeof item.title!=="string"||!item.title.trim())continue;
+  const stream=typeof item.stream_url==="string"?item.stream_url:typeof item.streamUrl==="string"?item.streamUrl:null;
+  const source=typeof item.source_url==="string"?item.source_url:stream;
+  if(stream&&!https(stream))continue;
+  if(source&&!https(source))continue;
+  if(unsafe(item))continue;
+  const id=uuid(),external=String(item.external_id||item.id||"").slice(0,255)||null;
+  try{
+   await env.DB.prepare("INSERT INTO video_sources (id,provider,external_id,canonical_asset_id,title,description,category,thumbnail_url,source_url,stream_url,stream_type,metadata_json,status,imported_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'pending_review',?)")
+    .bind(id,provider,external,String(item.canonical_asset_id||"").slice(0,255)||null,item.title.trim().slice(0,500),String(item.description||"").slice(0,5000)||null,String(item.category||"").slice(0,200)||null,https(item.thumbnail_url)?item.thumbnail_url:null,source,stream,String(item.stream_type||"").slice(0,40)||null,JSON.stringify(item.metadata||{}).slice(0,20000),who).run();
+   await event(env,id,who,"import",null,{provider,external_id:external,title:item.title.trim(),status:"pending_review"},"Imported to centralized review queue");
+   inserted.push(id);
+  }catch(e){duplicates.push(external||item.title);}
+ }
+ return json({ok:true,inserted:inserted.length,duplicate_or_invalid:duplicates.length,source_ids:inserted},201);
+}
+export async function handleVideoSources({request,env}){
+ const url=new URL(request.url),path=url.pathname;
+ if(!env.DB)return json({error:"database_unavailable"},503);
+ if(path==="/api/video-catalog"&&request.method==="GET"){
+  const rows=await env.DB.prepare("SELECT s.id,s.provider,s.external_id,s.title,s.description,s.category,s.thumbnail_url,s.stream_type FROM video_sources s WHERE s.status='approved' AND EXISTS (SELECT 1 FROM video_rights r WHERE r.source_id=s.id AND r.rights_status='verified' AND r.distribution_rights_verified=1 AND r.age_verified=1 AND r.consent_verified=1 AND r.distribution_evidence_ref IS NOT NULL AND r.age_evidence_ref IS NOT NULL AND r.consent_evidence_ref IS NOT NULL AND r.verified_by IS NOT NULL AND r.verified_at IS NOT NULL AND r.valid_until > datetime('now')) ORDER BY s.updated_at DESC LIMIT 200").all();
+  return json({items:rows.results||[]});
+ }
+ if(path.startsWith("/api/video-sources/")&&path.endsWith("/playback")&&request.method==="GET"){
+  const id=decodeURIComponent(path.split("/")[3]||"");
+  const row=await env.DB.prepare("SELECT id,provider,title,stream_url,stream_type,status FROM video_sources WHERE id=?").bind(id).first();
+  if(!row||row.status!=="approved"||unsafe(row)||!await rightsEligible(env,id))return json({error:"playback_locked"},423);
+  if(!https(row.stream_url))return json({error:"playback_url_unavailable"},404);
+  return json({id:row.id,provider:row.provider,title:row.title,stream_url:row.stream_url,stream_type:row.stream_type});
+ }
+ if(!path.startsWith("/api/admin/video-sources"))return json({error:"not_found"},404);
+ if(!await isAdmin(request,env))return json({error:"unauthorized"},401);
+ const who=actor(env);
+ if(path==="/api/admin/video-sources"&&request.method==="GET"){
+  const status=url.searchParams.get("status"),provider=url.searchParams.get("provider");
+  const where=[],bind=[];
+  if(status){where.push("status=?");bind.push(status);}
+  if(provider){if(!providers.has(provider))return json({error:"invalid_provider"},400);where.push("provider=?");bind.push(provider);}
+  const sql="SELECT * FROM video_sources"+(where.length?" WHERE "+where.join(" AND "):"")+" ORDER BY created_at DESC LIMIT 500";
+  const rows=await env.DB.prepare(sql).bind(...bind).all();
+  return json({items:rows.results||[]});
+ }
+ if(path==="/api/admin/video-sources/import"&&request.method==="POST")return importSources(request,env,who);
+ const match=path.match(/^\/api\/admin\/video-sources\/([^/]+)\/(review|rights)$/);
+ if(!match)return json({error:"not_found"},404);
+ const sourceId=decodeURIComponent(match[1]),operation=match[2];
+ const source=await env.DB.prepare("SELECT * FROM video_sources WHERE id=?").bind(sourceId).first();
+ if(!source)return json({error:"not_found"},404);
+ let body;try{body=await request.json();}catch{return json({error:"invalid_json"},400);}
+ if(operation==="review"&&request.method==="PATCH"){
+  const action=String(body.action||""),reason=String(body.reason||"").trim();
+  if(!["approve","reject","request_changes","block"].includes(action)||!reason)return json({error:"action_and_reason_required"},400);
+  if(action==="approve"&&(unsafe(source)||!await rightsEligible(env,sourceId)))return json({error:"rights_or_safety_evidence_incomplete"},423);
+  const next=action==="approve"?"approved":action==="reject"?"rejected":action==="block"?"blocked":"pending_review";
+  await env.DB.prepare("INSERT INTO video_source_reviews (id,source_id,reviewer_id,action,reason,previous_status,new_status) VALUES (?,?,?,?,?,?,?)")
+   .bind(uuid(),sourceId,who,action,reason,source.status,next).run();
+  await env.DB.prepare("UPDATE video_sources SET status=?,updated_at=datetime('now') WHERE id=?").bind(next,sourceId).run();
+  await event(env,sourceId,who,action,source,{status:next},reason);
+  return json({ok:true,id:sourceId,status:next});
+ }
+ if(operation==="rights"&&request.method==="PATCH"){
+  const valid=body.distribution_rights_verified===true&&body.age_verified===true&&body.consent_verified===true
+   &&typeof body.distribution_evidence_ref==="string"&&body.distribution_evidence_ref.trim()
+   &&typeof body.age_evidence_ref==="string"&&body.age_evidence_ref.trim()
+   &&typeof body.consent_evidence_ref==="string"&&body.consent_evidence_ref.trim()
+   &&typeof body.valid_until==="string"&&Date.parse(body.valid_until)>Date.now();
+  if(!valid)return json({error:"complete_rights_evidence_required"},400);
+  const rid=uuid();
+  await env.DB.prepare("INSERT INTO video_rights (id,source_id,rights_status,distribution_rights_verified,age_verified,consent_verified,distribution_evidence_ref,age_evidence_ref,consent_evidence_ref,evidence_notes,verified_by,verified_at,valid_until) VALUES (?,?,'verified',1,1,1,?,?,?,?,?,datetime('now'),?)")
+   .bind(rid,sourceId,body.distribution_evidence_ref.trim(),body.age_evidence_ref.trim(),body.consent_evidence_ref.trim(),String(body.evidence_notes||"").slice(0,3000),who,new Date(body.valid_until).toISOString()).run();
+  await event(env,sourceId,who,"rights_verified",null,{rights_id:rid,valid_until:body.valid_until},"Rights evidence verified by admin");
+  return json({ok:true,rights_id:rid,rights_status:"verified"});
+ }
+ return json({error:"method_not_allowed"},405);
+}
