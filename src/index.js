@@ -59,13 +59,18 @@ async function handleTelegram(update, env, webhookUrl) {
     const base=(env.PUBLIC_BASE_URL||new URL(webhookUrl).origin).replace(/\/+$/, "");
     reply="Đã lưu video: "+base+"/watch/"+videoId;
   } else if (text) {
-    const match=text.match(/https?:\/\/[^\s]+/);
-    if(match) {
+    const match=text.match(/https?:\/\/[^\s<>"']+/i);
+    const sourceUrl=match ? safeExternalUrl(match[0].replace(/[),.;!?]+$/, "")) : null;
+    if(sourceUrl) {
       const videoId=id();
       await env.DB.prepare("INSERT INTO videos (id,title,source_type,external_url) VALUES (?,?,?,?)")
-        .bind(videoId,"Link từ "+(user.first_name||"Telegram"),"url",match[0]).run();
-      reply="Đã lưu liên kết. Trang xem: "+(env.PUBLIC_BASE_URL||new URL(webhookUrl).origin).replace(/\/+$/, "")+"/watch/"+videoId;
-    } else reply=await askGemini(text,env);
+        .bind(videoId,"Link từ "+(user.first_name||"Telegram"),"url",sourceUrl).run();
+      const base=(env.PUBLIC_BASE_URL||new URL(webhookUrl).origin).replace(/\/+$/, "");
+      reply="Đã lưu liên kết. Trang xem: "+base+"/watch/"+videoId;
+      const streams=await externalVideos(sourceUrl);
+      if(streams.length) reply+="\nURL phát: "+streams[0].url;
+    } else if(match) reply="URL không hợp lệ. Hãy gửi liên kết HTTP hoặc HTTPS không chứa thông tin đăng nhập.";
+    else reply=await askGemini(text,env);
   } else return;
   await telegram("sendMessage",env,{chat_id:msg.chat.id,text:reply});
   await log(env,user,text,reply);
