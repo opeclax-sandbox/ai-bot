@@ -10,9 +10,9 @@ function parsePlayback(detail){
  return groups.map((group,gi)=>{
   const episodes=split(group,"#").map((entry,i)=>{
    const p=entry.lastIndexOf("$");if(p<0)return null;
-   const url=entry.slice(p+1).trim();if(!/^https?:\\/\\//i.test(url))return null;
+   const url=entry.slice(p+1).trim();if(!/^https?:\/\//i.test(url))return null;
    const name=entry.slice(0,p).trim()||"Episode "+(i+1);
-   return {name,url,type:/\\.m3u8(?:$|\\?)/i.test(url)?"hls":/\\.mp4(?:$|\\?)/i.test(url)?"mp4":/\\.mpd(?:$|\\?)/i.test(url)?"dash":"auto"};
+   return {name,url,type:/\.m3u8(?:$|\?)/i.test(url)?"hls":/\.mp4(?:$|\?)/i.test(url)?"mp4":/\.mpd(?:$|\?)/i.test(url)?"dash":"auto"};
   }).filter(Boolean);
   if(!episodes.length)return null;
   return {label:names[gi]||"Line "+(gi+1),type:episodes[0].type,episodes};
