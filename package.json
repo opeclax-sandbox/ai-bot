@@ -1,0 +1,12 @@
+{
+  "name": "ai-bot-cloudflare",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy:preview": "wrangler deploy --env preview",
+    "typecheck": "node --check src/index.js"
+  },
+  "devDependencies": { "wrangler": "^4.0.0" }
+}

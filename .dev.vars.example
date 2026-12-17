@@ -1,0 +1,6 @@
+# Copy to .dev.vars for local development. Never commit real credentials.
+BOT_TOKEN=
+TELEGRAM_WEBHOOK_SECRET=
+GEMINI_API_KEY=
+ADMIN_TOKEN=
+PUBLIC_BASE_URL=http://localhost:8787
