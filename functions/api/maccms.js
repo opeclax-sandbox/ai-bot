@@ -6,7 +6,7 @@ const DEFAULTS=[
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"public, max-age=60","x-content-type-options":"nosniff"}});
 const split=(v,sep)=>String(v||"").split(sep).map(x=>x.trim()).filter(Boolean);
 function parsePlayback(detail){
- const names=split(detail.vod_play_from,"$$$"),groups=split(detail.vod_play_url,"$$$");
+ const names=split(detail.vod_play_from,","),groups=split(detail.vod_play_url,"$$");
  return groups.map((group,gi)=>{
   const episodes=split(group,"#").map((entry,i)=>{
    const p=entry.lastIndexOf("$");if(p<0)return null;
