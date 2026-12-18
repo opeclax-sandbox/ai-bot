@@ -1,6 +1,7 @@
 import { onRequest as handleMacCMS } from "../functions/api/maccms.js";
 import { handleVideoSources } from "../functions/api/video-sources.js";
 import { externalVideos, safeExternalUrl } from './external-video.js';
+import { catalogResponse } from './catalog.js';
 const json = (data, status=200) => new Response(JSON.stringify(data), {status, headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
 const html = (body, status=200) => new Response(body,{status,headers:{"content-type":"text/html; charset=utf-8","x-content-type-options":"nosniff"}});
 const id = () => crypto.randomUUID();
@@ -60,16 +61,33 @@ async function handleTelegram(update, env, webhookUrl) {
     const base=(env.PUBLIC_BASE_URL||new URL(webhookUrl).origin).replace(/\/+$/, "");
     reply="Đã lưu video: "+base+"/watch/"+videoId;
   } else if (text) {
-    const match=text.match(/https?:\/\/[^\s]+/);
-    if(match) {
+    const match=text.match(/https?:\/\/[^\s<>"']+/i);
+    const entities=msg.text ? msg.entities : msg.caption_entities;
+    // Telegram entity offsets and lengths use the same UTF-16 units as JS strings.
+    const entity=match && Array.isArray(entities) && entities.find(item =>
+      item?.type==="url" && item.offset===match.index && Number.isInteger(item.length)
+      && item.length>0 && item.length<=text.length-item.offset);
+    const candidate=entity ? text.slice(entity.offset,entity.offset+entity.length)
+      : match?.[0].replace(/[),.;!?]+$/, "");
+    const sourceUrl=candidate ? safeExternalUrl(candidate) : null;
+    if(sourceUrl) {
       const videoId=id();
       await env.DB.prepare("INSERT INTO videos (id,title,source_type,external_url) VALUES (?,?,?,?)")
-        .bind(videoId,"Link từ "+(user.first_name||"Telegram"),"url",match[0]).run();
-      reply="Đã lưu liên kết. Trang xem: "+(env.PUBLIC_BASE_URL||new URL(webhookUrl).origin).replace(/\/+$/, "")+"/watch/"+videoId;
-    } else reply=await askGemini(text,env);
+        .bind(videoId,"Link từ "+(user.first_name||"Telegram"),"url",sourceUrl).run();
+      const base=(env.PUBLIC_BASE_URL||new URL(webhookUrl).origin).replace(/\/+$/, "");
+      reply="Đã lưu liên kết. Trang xem: "+base+"/watch/"+videoId;
+      const streams=await externalVideos(sourceUrl);
+      if(streams.length) reply+="\nURL phát: "+streams[0].url;
+    } else if(match) reply="URL không hợp lệ. Hãy gửi liên kết HTTP hoặc HTTPS không chứa thông tin đăng nhập.";
+    else reply=await askGemini(text,env);
   } else return;
   await telegram("sendMessage",env,{chat_id:msg.chat.id,text:reply});
   await log(env,user,text,reply);
+}
+function publicPreview() {
+ return `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><meta name="theme-color" content="#101820"><meta name="description" content="HGXXX Preview — trạng thái kiểm duyệt và danh mục demo an toàn."><title>HGXXX — Preview công khai</title><style>
+ *{box-sizing:border-box}body{margin:0;background:#101820;color:#f3f6f4;font:16px/1.5 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}main{max-width:1080px;margin:auto;padding:24px 20px 64px}header{display:flex;justify-content:space-between;align-items:center;gap:20px;padding:8px 0 20px;border-bottom:1px solid #34414a}.brand{font-size:18px;font-weight:750;letter-spacing:.08em}.preview-label{font:12px/1.4 ui-monospace,monospace;color:#40c4aa;border:1px solid #40c4aa;padding:6px 10px;border-radius:999px}.hero{padding:52px 0 36px;max-width:760px}h1{font-size:clamp(34px,6vw,58px);line-height:1.04;letter-spacing:-.04em;margin:0 0 18px;text-wrap:balance}.intro{font-size:18px;color:#c2cbc9;max-width:650px}.notice{margin-top:26px;padding:18px 20px;border:1px solid #53636a;border-radius:12px;background:#18242c}.notice strong{display:block;margin-bottom:5px;color:#40c4aa}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:20px}.panel{padding:20px;border:1px solid #34414a;border-radius:12px;background:#15212a}.eyebrow{font:12px ui-monospace,monospace;color:#a9b7b4;text-transform:uppercase;letter-spacing:.08em}.value{font-size:30px;font-weight:700;margin:10px 0 4px}.muted{color:#a9b7b4}.section{padding-top:34px}h2{font-size:22px;margin:0 0 8px}.catalog{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:16px}.sample{min-height:156px;display:flex;flex-direction:column;justify-content:space-between}.sample-title{font-size:18px;font-weight:650}.tag{align-self:flex-start;border:1px solid #53636a;border-radius:999px;padding:4px 9px;color:#c2cbc9;font-size:12px}.sample-note{font-size:14px;color:#a9b7b4}footer{margin-top:36px;border-top:1px solid #34414a;padding-top:18px;color:#a9b7b4;font-size:14px}@media(max-width:720px){main{padding:18px 16px 40px}.hero{padding:40px 0 26px}.grid,.catalog{grid-template-columns:1fr}.panel{padding:18px}.value{font-size:26px}}
+ </style></head><body><main><header><div class="brand">HGXXX</div><span class="preview-label">PREVIEW · KHÔNG PHẢI PRODUCTION</span></header><section class="hero" aria-labelledby="page-title"><h1 id="page-title">Minh bạch trước khi công khai.</h1><p class="intro">Đây là trang Preview công khai để thông báo trạng thái rà soát. Trang không phát video, không hiển thị dữ liệu video thật và không thay đổi quyền truy cập hiện tại.</p><div class="notice" role="status"><strong>Danh mục chưa được công khai</strong><span>560 mục đang chờ xác minh quyền phân phối, độ tuổi và sự đồng thuận. Các mục chưa qua rà soát tiếp tục bị giữ khỏi danh sách công khai.</span></div></section><section aria-label="Trạng thái hệ thống" class="grid"><article class="panel"><div class="eyebrow">Danh mục thực</div><div class="value">560</div><div class="muted">Chưa công khai · đang chờ rà soát</div></article><article class="panel"><div class="eyebrow">Provider</div><div class="value">3 / 3</div><div class="muted">Đang khóa · chưa bật</div></article><article class="panel"><div class="eyebrow">Môi trường</div><div class="value">Preview</div><div class="muted">Production chưa thay đổi</div></article></section><section class="section" aria-labelledby="catalog-title"><h2 id="catalog-title">Danh mục mẫu an toàn</h2><p class="muted">Các thẻ dưới đây chỉ là nội dung minh họa, không tương ứng với video thật và không có chức năng phát.</p><div class="catalog"><article class="panel sample"><span class="tag">MẪU · KHÔNG PHÁT</span><div><div class="sample-title">Video mẫu 01</div><div class="sample-note">Nội dung demo, không có tệp media.</div></div></article><article class="panel sample"><span class="tag">MẪU · KHÔNG PHÁT</span><div><div class="sample-title">Video mẫu 02</div><div class="sample-note">Nội dung demo, không có tệp media.</div></div></article><article class="panel sample"><span class="tag">MẪU · KHÔNG PHÁT</span><div><div class="sample-title">Video mẫu 03</div><div class="sample-note">Nội dung demo, không có tệp media.</div></div></article></div></section><footer>HGXXX Preview chỉ phản ánh trạng thái hiện tại. Không có nội dung video nào được công khai bởi trang này.</footer></main></body></html>`;
 }
 function dashboard() {
  return `<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI Bot Control</title><script>window.va=window.va||function(){(window.vaq=window.vaq||[]).push(arguments);};</script><script defer src="/_vercel/insights/script.js"></script><style>
@@ -143,9 +161,10 @@ async function watch(id, env) {
 export default {
  async fetch(request,env) {
   const url=new URL(request.url), path=url.pathname;
-  if (path === "/api/maccms" && request.method === "GET") return handleMacCMS({ request, env });
-  if (path.startsWith("/api/admin/video-sources") || path === "/api/video-catalog" || /^\/api\/video-sources\/[^/]+\/playback$/.test(path)) return handleVideoSources({ request, env });
+  if (path === "/api/maccms" && request.method === "GET") return handleMacCMS({ request, env: { ...env, DB: env.RIGHTS_DB } });
+  if (path.startsWith("/api/admin/video-sources") || path === "/api/video-catalog" || /^\/api\/video-sources\/[^/]+\/playback$/.test(path)) return handleVideoSources({ request, env: { ...env, DB: env.RIGHTS_DB } });
   if(request.method==="GET" && path==="/api/health") return json({ok:true,service:"ai-bot",environment:env.APP_ENV||"unknown"});
+  if(request.method==="GET" && path==="/api/catalog") return catalogResponse(request,env);
   if(request.method==="POST" && path==="/api/telegram/webhook") {
     if(env.TELEGRAM_WEBHOOK_SECRET && request.headers.get("x-telegram-bot-api-secret-token")!==env.TELEGRAM_WEBHOOK_SECRET) return json({error:"unauthorized"},401);
     try {await handleTelegram(await request.json(),env,request.url);return json({ok:true});} catch(e){return json({error:"webhook_failed"},500);}
@@ -166,7 +185,8 @@ export default {
   if(path.startsWith("/media/") && (request.method==="GET" || request.method==="HEAD"))
     return media(request,decodeURIComponent(path.slice(7)),env);
   if(path.startsWith("/watch/") && request.method==="GET") return watch(decodeURIComponent(path.slice(7)),env);
-  if(path==="/" || path==="/admin") return html(dashboard());
+  if(request.method==="GET" && path==="/") return html(publicPreview());
+  if(request.method==="GET" && path==="/admin") return html(dashboard());
   return env.ASSETS.fetch(request);
  }
 };

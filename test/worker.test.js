@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { DomUtils, parseDocument } from 'htmlparser2';
 import worker from '../src/index.js';
 
 const origin = 'https://preview.example';
@@ -87,17 +88,82 @@ test('health reports the environment and defaults to unknown', async () => {
   }
 });
 
-test('dashboard is served at both entry points and other paths reach the asset binding', async () => {
-  for (const path of ['/', '/admin']) {
-    const response = await request(path);
-    assert.equal(response.status, 200);
-    assert.match(response.headers.get('content-type'), /^text\/html\b/);
-    const page = await response.text();
-    assert.match(page, /AI BOT \/ CONTROL/);
-    assert.match(page, /id="token" type="password"/);
-    assert.match(page, /Nhật ký Telegram/);
+test('public preview reports the catalog, provider, and environment status', async () => {
+  const publicPage = await request('/?source=preview');
+  assert.equal(publicPage.status, 200);
+  assert.match(publicPage.headers.get('content-type'), /^text\/html\b/);
+  assert.equal(publicPage.headers.get('x-content-type-options'), 'nosniff');
+  const landing = await publicPage.text();
+  assert.match(landing, /HGXXX Preview/);
+
+  const document = parseDocument(landing);
+  const notice = DomUtils.findOne((node) => node.attribs.role === 'status', document.children);
+  assert.ok(notice, 'expected an accessible catalog notice');
+  const noticeText = DomUtils.textContent(notice);
+  assert.match(noticeText, /Danh mục chưa được công khai/);
+  assert.match(noticeText, /560 mục đang chờ xác minh quyền phân phối, độ tuổi và sự đồng thuận/);
+
+  const status = DomUtils.findOne(
+    (node) => node.attribs['aria-label'] === 'Trạng thái hệ thống', document.children,
+  );
+  assert.ok(status, 'expected a labeled system status section');
+  const panels = DomUtils.getElementsByTagName('article', status.children).map(DomUtils.textContent);
+  assert.ok(panels.some((panel) => /Danh mục thực\s*560\s*Chưa công khai/.test(panel)));
+  assert.ok(panels.some((panel) => /Provider\s*3\s*\/\s*3\s*Đang khóa/.test(panel)));
+  assert.ok(panels.some((panel) => /Môi trường\s*Preview\s*Production chưa thay đổi/.test(panel)));
+});
+
+test('public preview cards are labeled as demos and expose no playback or admin controls', async () => {
+  const document = parseDocument(await (await request('/')).text());
+  const catalog = DomUtils.getElementsByTagName('section', document.children).find((section) =>
+    DomUtils.getElementsByTagName('h2', section.children).some((heading) =>
+      DomUtils.textContent(heading).includes('Danh mục mẫu an toàn')),
+  );
+  assert.ok(catalog, 'expected a sample catalog section');
+  const cards = DomUtils.getElementsByTagName('article', catalog.children);
+  assert.ok(cards.length > 1, 'expected multiple sample cards');
+  for (const card of cards) {
+    assert.match(DomUtils.textContent(card), /MẪU\s*·\s*KHÔNG PHÁT/);
+    assert.match(DomUtils.textContent(card), /không có tệp media/);
   }
 
+  for (const tag of ['video', 'audio', 'source', 'iframe', 'embed', 'object', 'script', 'form', 'input', 'button']) {
+    assert.equal(DomUtils.getElementsByTagName(tag, document.children).length, 0, `unexpected <${tag}>`);
+  }
+  const action = DomUtils.findOne(
+    (node) => Object.keys(node.attribs).some((attribute) => attribute.startsWith('on')) ||
+      (node.name === 'a' && node.attribs.href != null && !node.attribs.href.startsWith('#')),
+    document.children,
+  );
+  assert.equal(action, null, 'preview should not run inline handlers or link to another page');
+});
+
+test('public preview renders without fetching live catalog data or static assets', async (t) => {
+  const networkCalls = mockNetwork(t);
+  const DB = database();
+  const VIDEOS = { get: t.mock.fn() };
+  const ASSETS = { fetch: t.mock.fn() };
+
+  const response = await request('/', { DB, VIDEOS, ASSETS, APP_ENV: 'production' });
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /PREVIEW · KHÔNG PHẢI PRODUCTION/);
+  assert.deepEqual(DB.calls, []);
+  assert.equal(VIDEOS.get.mock.callCount(), 0);
+  assert.equal(ASSETS.fetch.mock.callCount(), 0);
+  assert.deepEqual(networkCalls, []);
+});
+
+test('GET /admin serves the admin dashboard even with a query string', async () => {
+  const adminPage = await request('/admin?source=bookmark');
+  assert.equal(adminPage.status, 200);
+  assert.match(adminPage.headers.get('content-type'), /^text\/html\b/);
+  const dashboard = await adminPage.text();
+  assert.match(dashboard, /AI BOT \/ CONTROL/);
+  assert.match(dashboard, /id="token" type="password"/);
+  assert.match(dashboard, /Nhật ký Telegram/);
+});
+
+test('requests for static assets reach the asset binding', async () => {
   const incoming = new Request(origin + '/assets/icon.svg?v=1');
   const outgoing = new Response('<svg/>', { headers: { 'content-type': 'image/svg+xml' } });
   const ASSETS = { fetch: (forwarded) => {
@@ -105,6 +171,39 @@ test('dashboard is served at both entry points and other paths reach the asset b
     return outgoing;
   } };
   assert.equal(await worker.fetch(incoming, { ASSETS }), outgoing);
+});
+
+test('GET paths that only resemble /admin reach the asset binding unchanged', async (t) => {
+  for (const path of ['/admin/', '/admin.css', '/Admin']) {
+    await t.test(path, async (route) => {
+      const incoming = new Request(new URL(path, origin));
+      const outgoing = new Response('asset binding response', { status: 404 });
+      const ASSETS = { fetch: route.mock.fn(() => outgoing) };
+
+      assert.equal(await worker.fetch(incoming, { ASSETS }), outgoing);
+      assert.equal(ASSETS.fetch.mock.callCount(), 1);
+      assert.equal(ASSETS.fetch.mock.calls[0].arguments[0], incoming);
+    });
+  }
+});
+
+test('non-GET requests to the public and admin pages reach the asset binding unchanged', async (t) => {
+  for (const path of ['/', '/admin']) {
+    for (const method of ['HEAD', 'POST', 'OPTIONS']) {
+      await t.test(`${method} ${path}`, async (route) => {
+        const incoming = new Request(`${origin}${path}?source=test`, {
+          method,
+          body: method === 'POST' ? 'asset request' : undefined,
+        });
+        const outgoing = new Response(null, { status: 405 });
+        const ASSETS = { fetch: route.mock.fn(() => outgoing) };
+
+        assert.equal(await worker.fetch(incoming, { ASSETS }), outgoing);
+        assert.equal(ASSETS.fetch.mock.callCount(), 1);
+        assert.equal(ASSETS.fetch.mock.calls[0].arguments[0], incoming);
+      });
+    }
+  }
 });
 
 test('admin reads and deletes require a configured token before accessing storage', async () => {
@@ -371,6 +470,81 @@ test('webhook saves a URL from a caption and uses the webhook origin without a p
   ]);
 });
 
+
+test('webhook returns a direct playback URL for a video link and trims trailing punctuation', async (t) => {
+  const calls = mockNetwork(t, { [bot + '/sendMessage']: telegramOk });
+  const DB = database();
+  const text = 'Play https://cdn.example/clip.mp4).';
+  await expectJson(await webhook(message({ text }), {
+    DB, BOT_TOKEN: 'fake-token', PUBLIC_BASE_URL: origin,
+  }), 200, { ok: true });
+  const [video] = DB.calls;
+  const [id] = video.args;
+  const reply = 'Đã lưu liên kết. Trang xem: ' + origin + '/watch/' + id
+    + '\nURL phát: https://cdn.example/clip.mp4';
+  assert.deepEqual(calls, [sent(7, reply)]);
+  assert.deepEqual(DB.calls, [
+    { operation: 'run', table: 'videos', args: [id, 'Link từ Mai', 'url', 'https://cdn.example/clip.mp4'] },
+    { operation: 'run', table: 'logs', args: ['42', 'Mai', text, reply] },
+  ]);
+});
+
+test('webhook preserves punctuation inside Telegram URL entities in text and captions', async (t) => {
+  mockNetwork(t, { [bot + '/sendMessage']: telegramOk });
+  const prefix = '🎬 Play (';
+  const url = 'https://cdn.example/clip.mp4?token=abc)!';
+  const content = prefix + url + ').';
+  const entities = [{ type: 'url', offset: prefix.length, length: url.length }];
+
+  for (const fields of [{ text: content, entities }, { caption: content, caption_entities: entities }]) {
+    const DB = database();
+    await expectJson(await webhook(message(fields), {
+      DB, BOT_TOKEN: 'fake-token', PUBLIC_BASE_URL: origin,
+    }), 200, { ok: true });
+    assert.equal(DB.calls[0].args[3], url);
+  }
+});
+
+test('webhook resolves supported article pages and replies with the extracted HLS stream', async (t) => {
+  const source = 'https://51cg1.com/archives/123/';
+  const stream = 'https://media.example/clip.m3u8?token=abc';
+  const config = JSON.stringify({ video: { url: stream } })
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;');
+  const calls = mockNetwork(t, {
+    [source]: () => new Response('<div data-config="' + config + '"></div>'),
+    [bot + '/sendMessage']: telegramOk,
+  });
+  const DB = database();
+  const text = 'Video: ' + source;
+  await expectJson(await webhook(message({ text }), {
+    DB, BOT_TOKEN: 'fake-token', PUBLIC_BASE_URL: origin,
+  }), 200, { ok: true });
+  const [id] = DB.calls[0].args;
+  const reply = 'Đã lưu liên kết. Trang xem: ' + origin + '/watch/' + id
+    + '\nURL phát: ' + stream;
+  assert.deepEqual(calls, [
+    { url: source, method: 'GET', body: undefined },
+    sent(7, reply),
+  ]);
+  assert.deepEqual(DB.calls, [
+    { operation: 'run', table: 'videos', args: [id, 'Link từ Mai', 'url', source] },
+    { operation: 'run', table: 'logs', args: ['42', 'Mai', text, reply] },
+  ]);
+});
+
+test('webhook rejects URLs containing embedded credentials without saving them', async (t) => {
+  const calls = mockNetwork(t, { [bot + '/sendMessage']: telegramOk });
+  const DB = database();
+  const text = 'https://user:password@cdn.example/clip.mp4';
+  const reply = 'URL không hợp lệ. Hãy gửi liên kết HTTP hoặc HTTPS không chứa thông tin đăng nhập.';
+  await expectJson(await webhook(message({ text }), { DB, BOT_TOKEN: 'fake-token' }), 200, { ok: true });
+  assert.deepEqual(calls, [sent(7, reply)]);
+  assert.deepEqual(DB.calls, [
+    { operation: 'run', table: 'logs', args: ['42', 'Mai', text, reply] },
+  ]);
+});
+
 const gemini = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=fake%2Bkey';
 
 test('webhook sends Gemini the full prompt, joins reply parts, and bounds stored logs', async (t) => {
@@ -541,3 +715,63 @@ for (const [name, botToken, routes, failPut, expectedCalls] of [
     assert.deepEqual(DB.calls, []);
   });
 }
+
+test('webhook falls back to the first visible URL when Telegram entity metadata is unusable', async (t) => {
+  const calls = mockNetwork(t, { [bot + '/sendMessage']: telegramOk });
+  const url = 'https://cdn.example/clip.mp4';
+  const prefix = 'Play (';
+  const text = prefix + url + ')! then https://cdn.example/other.mp4';
+  const valid = { type: 'url', offset: prefix.length, length: url.length };
+  const second = 'https://cdn.example/other.mp4';
+
+  for (const [label, entities] of [
+    ['missing array', valid],
+    ['null entity', [null]],
+    ['wrong type', [{ ...valid, type: 'text_link', url: second }]],
+    ['later URL', [{ type: 'url', offset: text.indexOf(second), length: second.length }]],
+    ['shifted offset', [{ ...valid, offset: valid.offset + 1 }]],
+    ['fractional length', [{ ...valid, length: valid.length - 0.5 }]],
+    ['zero length', [{ ...valid, length: 0 }]],
+    ['past end of text', [{ ...valid, length: text.length }]],
+  ]) {
+    const DB = database();
+    await expectJson(await webhook(message({ text, entities }), {
+      DB, BOT_TOKEN: 'fake-token',
+    }), 200, { ok: true });
+
+    const [video] = DB.calls;
+    const [id] = video.args;
+    const reply = 'Đã lưu liên kết. Trang xem: ' + origin + '/watch/' + id + '\nURL phát: ' + url;
+    assert.deepEqual(DB.calls, [
+      { operation: 'run', table: 'videos', args: [id, 'Link từ Mai', 'url', url] },
+      { operation: 'run', table: 'logs', args: ['42', 'Mai', text, reply] },
+    ], label);
+    assert.deepEqual(calls.at(-1), sent(7, reply), label);
+  }
+
+  assert.equal(calls.length, 8);
+});
+
+test('webhook saves the article and replies with its watch link when upstream is unavailable', async (t) => {
+  const source = 'https://51cg1.com/archives/123/';
+  const calls = mockNetwork(t, {
+    [source]: () => new Response(null, { status: 503 }),
+    [bot + '/sendMessage']: telegramOk,
+  });
+  const DB = database();
+  const caption = 'Video: <HTTPS://51cg1.com/archives/123/>';
+  await expectJson(await webhook(message({ caption }), {
+    DB, BOT_TOKEN: 'fake-token', PUBLIC_BASE_URL: 'https://watch.example///',
+  }), 200, { ok: true });
+
+  const [id] = DB.calls[0].args;
+  const reply = 'Đã lưu liên kết. Trang xem: https://watch.example/watch/' + id;
+  assert.deepEqual(calls, [
+    { url: source, method: 'GET', body: undefined },
+    sent(7, reply),
+  ]);
+  assert.deepEqual(DB.calls, [
+    { operation: 'run', table: 'videos', args: [id, 'Link từ Mai', 'url', source] },
+    { operation: 'run', table: 'logs', args: ['42', 'Mai', caption, reply] },
+  ]);
+});

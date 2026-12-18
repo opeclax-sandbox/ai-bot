@@ -5,8 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy:preview": "wrangler deploy --env preview",
-    "typecheck": "node --check src/index.js"
+    "deploy:preview": "wrangler deploy",
+    "typecheck": "node --check src/index.js && node --check src/catalog.js && node --check src/external-video.js",
+    "test": "node --test",
+    "build": "node scripts/prepare-player.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"
