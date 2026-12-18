@@ -3,6 +3,7 @@ import { handleVideoSources } from "../functions/api/video-sources.js";
 import { externalVideos, safeExternalUrl } from './external-video.js';
 import { catalogResponse } from './catalog.js';
 import { moderationResponse } from './moderation.js';
+import { reviewDashboard } from './review-dashboard.js';
 const json = (data, status=200) => new Response(JSON.stringify(data), {status, headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
 const html = (body, status=200) => new Response(body,{status,headers:{"content-type":"text/html; charset=utf-8","x-content-type-options":"nosniff"}});
 const id = () => crypto.randomUUID();
@@ -216,6 +217,7 @@ export default {
     }
   }
   if (path.startsWith("/api/admin/video-sources") || path === "/api/video-catalog" || /^\/api\/video-sources\/[^/]+\/playback$/.test(path)) return handleVideoSources({ request, env: { ...env, DB: env.RIGHTS_DB } });
+  if(request.method==="GET" && path==="/admin/review") return env.APP_ENV==="preview" ? html(reviewDashboard()) : new Response("Not found",{status:404});
   if(request.method==="GET" && path==="/api/health") return json({ok:true,service:"ai-bot",environment:env.APP_ENV||"unknown"});
   if(request.method==="GET" && path==="/api/catalog") return catalogResponse(request,env);
   if(path==="/api/admin/videos" && request.method==="GET") return moderationResponse(request,env);
