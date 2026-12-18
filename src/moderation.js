@@ -3,7 +3,7 @@ const json = (data, status = 200) => new Response(JSON.stringify(data), {
 });
 
 function authorized(request, env) {
-  const token = request.headers.get('authorization')?.replace(/^Bearer\\s+/i, '');
+  const token = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
   return Boolean(env.ADMIN_TOKEN && token && token === env.ADMIN_TOKEN);
 }
 
@@ -34,7 +34,7 @@ export async function moderationResponse(request, env) {
   }
 
   if (request.method === 'PATCH') {
-    const match = /^\\/api\\/admin\\/videos\\/([^/]+)\\/status$/.exec(url.pathname);
+    const match = /^\/api\/admin\/videos\/([^/]+)\/status$/.exec(url.pathname);
     if (!match) return json({ error: 'not_found' }, 404);
     let body;
     try { body = await request.json(); } catch { return json({ error: 'invalid_json' }, 400); }
