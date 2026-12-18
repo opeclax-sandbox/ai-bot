@@ -2,6 +2,7 @@ import { onRequest as handleMacCMS } from "../functions/api/maccms.js";
 import { handleVideoSources } from "../functions/api/video-sources.js";
 import { externalVideos, safeExternalUrl } from './external-video.js';
 import { catalogResponse } from './catalog.js';
+import { moderationResponse } from './moderation.js';
 const json = (data, status=200) => new Response(JSON.stringify(data), {status, headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
 const html = (body, status=200) => new Response(body,{status,headers:{"content-type":"text/html; charset=utf-8","x-content-type-options":"nosniff"}});
 const id = () => crypto.randomUUID();
@@ -33,8 +34,8 @@ async function telegram(method, env, payload) {
 }
 async function saveUrl(url, user, env) {
   const videoId=id();
-  await env.DB.prepare("INSERT INTO videos (id,title,source_type,external_url) VALUES (?,?,?,?)")
-    .bind(videoId,"Link từ "+(user?.first_name||"Telegram"),"url",url).run();
+  await env.DB.prepare("INSERT INTO videos (id,title,source_type,external_url,moderation_status) VALUES (?,?,?,?,?)")
+    .bind(videoId,"Link từ "+(user?.first_name||"Telegram"),"url",url,"pending").run();
   return new URL("/watch/"+videoId, env.PUBLIC_BASE_URL || "https://"+new URL("https://"+(env.PREVIEW_HOST||"")).host).toString();
 }
 async function handleTelegram(update, env, webhookUrl) {
@@ -56,8 +57,8 @@ async function handleTelegram(update, env, webhookUrl) {
     if(bytes.byteLength>limit) throw new Error("Video vượt giới hạn upload Preview");
     const videoId=id(), key="videos/"+videoId;
     await env.VIDEOS.put(key,bytes,{httpMetadata:{contentType:v.mime_type||"video/mp4"}});
-    await env.DB.prepare("INSERT INTO videos (id,title,source_type,object_key,telegram_file_id,content_type,size_bytes) VALUES (?,?,?,?,?,?,?)")
-      .bind(videoId,msg.caption||"Video từ "+(user.first_name||"Telegram"),"telegram",key,v.file_id,v.mime_type||"video/mp4",bytes.byteLength).run();
+    await env.DB.prepare("INSERT INTO videos (id,title,source_type,object_key,telegram_file_id,content_type,size_bytes,moderation_status) VALUES (?,?,?,?,?,?,?,?)")
+      .bind(videoId,msg.caption||"Video từ "+(user.first_name||"Telegram"),"telegram",key,v.file_id,v.mime_type||"video/mp4",bytes.byteLength,"pending").run();
     const base=(env.PUBLIC_BASE_URL||new URL(webhookUrl).origin).replace(/\/+$/, "");
     reply="Đã lưu video: "+base+"/watch/"+videoId;
   } else if (text) {
@@ -73,7 +74,7 @@ async function handleTelegram(update, env, webhookUrl) {
     if(sourceUrl) {
       const videoId=id();
       await env.DB.prepare("INSERT INTO videos (id,title,source_type,external_url) VALUES (?,?,?,?)")
-        .bind(videoId,"Link từ "+(user.first_name||"Telegram"),"url",sourceUrl).run();
+        .bind(videoId,"Link từ "+(user.first_name||"Telegram"),"url",sourceUrl,"pending").run();
       const base=(env.PUBLIC_BASE_URL||new URL(webhookUrl).origin).replace(/\/+$/, "");
       reply="Đã lưu liên kết. Trang xem: "+base+"/watch/"+videoId;
       const streams=await externalVideos(sourceUrl);
@@ -117,8 +118,8 @@ function matchesIfRange(value, object) {
  return Number.isFinite(date) && object.uploaded && Math.floor(object.uploaded.getTime()/1000)<=Math.floor(date/1000);
 }
 async function media(request, id, env) {
- const v=await env.DB.prepare("SELECT object_key,content_type FROM videos WHERE id=?").bind(id).first();
- if(!v?.object_key) return new Response("Not found",{status:404});
+ const v=await env.DB.prepare("SELECT object_key,content_type,moderation_status FROM videos WHERE id=?").bind(id).first();
+ if(!v?.object_key || v.moderation_status !== "approved") return new Response("Not found",{status:404});
  const rangeHeader=request.method==="GET" && request.headers.get("range");
  let object, range=null;
  if(rangeHeader || request.method==="HEAD") {
@@ -147,7 +148,7 @@ async function media(request, id, env) {
 }
 async function watch(id, env) {
  const v=await env.DB.prepare("SELECT * FROM videos WHERE id=?").bind(id).first();
- if(!v) return html("<h1>Không tìm thấy video</h1>",404);
+ if(!v || v.moderation_status !== "approved") return html("<h1>Không tìm thấy video</h1>",404);
  const source=v.object_key?null:safeExternalUrl(v.external_url);
  const videos=v.object_key?[{url:"/media/"+encodeURIComponent(id),hls:false}]:await externalVideos(source);
  const player=videos.map(video=>video.hls
@@ -165,6 +166,8 @@ export default {
   if (path.startsWith("/api/admin/video-sources") || path === "/api/video-catalog" || /^\/api\/video-sources\/[^/]+\/playback$/.test(path)) return handleVideoSources({ request, env: { ...env, DB: env.RIGHTS_DB } });
   if(request.method==="GET" && path==="/api/health") return json({ok:true,service:"ai-bot",environment:env.APP_ENV||"unknown"});
   if(request.method==="GET" && path==="/api/catalog") return catalogResponse(request,env);
+  if(path==="/api/admin/videos" && request.method==="GET") return moderationResponse(request,env);
+  if(/^\\/api\\/admin\\/videos\\/[^/]+\\/status$/.test(path) && request.method==="PATCH") return moderationResponse(request,env);
   if(request.method==="POST" && path==="/api/telegram/webhook") {
     if(env.TELEGRAM_WEBHOOK_SECRET && request.headers.get("x-telegram-bot-api-secret-token")!==env.TELEGRAM_WEBHOOK_SECRET) return json({error:"unauthorized"},401);
     try {await handleTelegram(await request.json(),env,request.url);return json({ok:true});} catch(e){return json({error:"webhook_failed"},500);}
