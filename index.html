@@ -49,6 +49,16 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{ou
 .tile:hover{border-color:var(--line-strong);transform:translateY(-2px)}
 .poster{position:relative;aspect-ratio:6/9;overflow:hidden;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse at 50% 20%,#28282d,#111114 52%,#050505);color:#696971;font-size:23px;font-weight:900;letter-spacing:.12em}
 .poster img{display:block;width:100%;height:100%;object-fit:cover;transition:transform .35s ease}
+.poster-art{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;overflow:hidden;background:radial-gradient(ellipse at 52% 28%,rgba(255,255,255,.13),transparent 34%),linear-gradient(145deg,#29292e 0%,#111114 48%,#050505 100%);color:#f4f4f5}
+.poster-art::before,.poster-art::after{content:"";position:absolute;width:72%;aspect-ratio:1;border:1px solid rgba(255,255,255,.12);transform:rotate(35deg)}
+.poster-art::after{width:48%;border-color:rgba(255,255,255,.08);transform:rotate(-28deg)}
+.poster-art-mark,.poster-art-foot{position:absolute;z-index:1;font:700 8px ui-monospace,monospace;letter-spacing:.2em;color:#a1a1aa}
+.poster-art-mark{top:12px;left:10px}.poster-art-foot{bottom:12px;left:10px;font-size:7px}
+.poster-art strong{position:relative;z-index:1;font-size:clamp(34px,10vw,54px);font-weight:900;letter-spacing:-.08em;text-shadow:0 8px 24px #000}
+.hero-art{position:absolute;inset:0;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:10px;padding:22px;background:radial-gradient(ellipse at 78% 35%,rgba(255,255,255,.14),transparent 35%),linear-gradient(145deg,#222226,#080809 70%);color:#fff}
+.hero-art::after{content:"";position:absolute;right:-35px;top:12%;width:68%;aspect-ratio:1;border:1px solid rgba(255,255,255,.13);transform:rotate(35deg)}
+.hero-art span,.hero-art small{position:relative;z-index:1;color:#b4b4bc;font:700 9px ui-monospace,monospace;letter-spacing:.2em}
+.hero-art strong{position:relative;z-index:1;font-size:clamp(50px,16vw,84px);font-weight:900;line-height:.82;letter-spacing:-.09em}
 .tile:hover .poster img{transform:scale(1.035)}
 .poster.poster-failed::after{content:"NO IMAGE";position:absolute;bottom:12px;left:10px;font-size:9px;letter-spacing:.18em;color:#8b8b94}
 .tilebody{padding:10px;border-top:1px solid rgba(255,255,255,.08)}
