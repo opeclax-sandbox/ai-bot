@@ -163,6 +163,26 @@ export default {
  async fetch(request,env) {
   const url=new URL(request.url), path=url.pathname;
   if (path === "/api/maccms" && request.method === "GET") return handleMacCMS({ request, env: { ...env, DB: env.RIGHTS_DB } });
+  // KinoStream compatibility adapter; authoritative handler retains auth, audit and evidence checks.
+  const kinoReview = path.match(/^\/api\/admin\/videos\/([^/]+)\/status$/);
+  if (kinoReview && request.method === "PATCH") {
+    if (!env.RIGHTS_DB) return json({ error: "database_unavailable" }, 503);
+    let body;
+    try { body = await request.json(); } catch { return json({ error: "invalid_json" }, 400); }
+    const status = String(body?.status || "");
+    const reason = String(body?.reason || "").trim();
+    if (!["approved", "rejected"].includes(status) || !reason) {
+      return json({ error: "status_and_reason_required" }, 400);
+    }
+    const target = new URL(request.url);
+    target.pathname = "/api/admin/video-sources/" + kinoReview[1] + "/review";
+    const adapted = new Request(target, {
+      method: "PATCH",
+      headers: request.headers,
+      body: JSON.stringify({ action: status === "approved" ? "approve" : "reject", reason }),
+    });
+    return handleVideoSources({ request: adapted, env: { ...env, DB: env.RIGHTS_DB } });
+  }
   if (path.startsWith("/api/admin/video-sources") || path === "/api/video-catalog" || /^\/api\/video-sources\/[^/]+\/playback$/.test(path)) return handleVideoSources({ request, env: { ...env, DB: env.RIGHTS_DB } });
   if(request.method==="GET" && path==="/api/health") return json({ok:true,service:"ai-bot",environment:env.APP_ENV||"unknown"});
   if(request.method==="GET" && path==="/api/catalog") return catalogResponse(request,env);
