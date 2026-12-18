@@ -171,7 +171,7 @@ function reviewDashboard() {
   $('items').innerHTML=items.map(v=>'<label class="item"><input type="checkbox" data-id="'+esc(v.id)+'" '+(selected.has(v.id)?'checked':'')+'><span><strong>'+esc(v.title||'Không có tiêu đề')+'</strong><span class="meta">'+esc(v.provider)+' · '+esc(v.category||'Chưa phân loại')+' · '+esc(v.status)+'</span></span></label>').join('')||'<p class="muted">Không có mục chờ duyệt.</p>';
   $('approve').disabled=!selected.size;$('reject').disabled=!selected.size;
  }
- async function load(){try{const d=await api('/api/admin/video-sources?status=pending_review');items=d.items||[];selected=new Set([...selected].filter(id=>items.some(v=>v.id===id)));render();$('status').textContent='Đã tải hàng đợi.'}catch(e){$('status').textContent='Lỗi: '+e.message}}
+ async function load(){try{const d=await api('/api/admin/video-sources?status=pending_review');items=(d.items||[]).slice(0,50);selected=new Set([...selected].filter(id=>items.some(v=>v.id===id)));render();$('status').textContent='Đã tải hàng đợi.'}catch(e){$('status').textContent='Lỗi: '+e.message}}
  $('connect').onclick=()=>{token=$('token').value.trim();if(!token){$('status').textContent='Cần ADMIN_TOKEN.';return}load()};
  $('refresh').onclick=load;
  $('selectAll').onclick=()=>{selected=selected.size===items.length?new Set():new Set(items.map(v=>v.id));render()};
