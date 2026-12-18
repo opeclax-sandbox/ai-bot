@@ -186,6 +186,35 @@ export default {
     });
     return handleVideoSources({ request: adapted, env: { ...env, DB: env.RIGHTS_DB } });
   }
+  // Preview-only, read-only diagnostic. Invoke the authoritative handler directly; do not self-fetch this Worker.
+  if (path === "/api/admin/diagnostics/video-sources" && request.method === "GET") {
+    if (env.APP_ENV !== "preview") return json({ error: "not_found" }, 404);
+    const authorization = request.headers.get("authorization") || "";
+    const supplied = authorization.match(/^Bearer\s+(.+)$/i)?.[1] || "";
+    if (!env.ADMIN_TOKEN || supplied !== env.ADMIN_TOKEN) return json({ error: "unauthorized" }, 401);
+    try {
+      const internalRequest = new Request(new URL("/api/admin/video-sources", url.origin), {
+        method: "GET", headers: { "authorization": "Bearer " + env.ADMIN_TOKEN, "accept": "application/json" }
+      });
+      const upstream = await handleVideoSources({ request: internalRequest, env: { ...env, DB: env.RIGHTS_DB } });
+      let payload = {};
+      try { payload = await upstream.json(); } catch { payload = {}; }
+      if (!upstream.ok) return json({ status: upstream.status, ok: false, count: 0, items: [] }, upstream.status);
+      const rows = Array.isArray(payload.items) ? payload.items : [];
+      const items = rows.map(row => ({
+        id: row.id ?? null,
+        provider: row.provider ?? null,
+        title: row.title ?? null,
+        category: row.category ?? null,
+        status: row.status ?? null,
+        created_at: row.created_at ?? null,
+        updated_at: row.updated_at ?? null
+      }));
+      return json({ status: upstream.status, ok: true, count: items.length, items });
+    } catch {
+      return json({ status: 502, ok: false, count: 0, items: [] }, 502);
+    }
+  }
   if (path.startsWith("/api/admin/video-sources") || path === "/api/video-catalog" || /^\/api\/video-sources\/[^/]+\/playback$/.test(path)) return handleVideoSources({ request, env: { ...env, DB: env.RIGHTS_DB } });
   if(request.method==="GET" && path==="/api/health") return json({ok:true,service:"ai-bot",environment:env.APP_ENV||"unknown"});
   if(request.method==="GET" && path==="/api/catalog") return catalogResponse(request,env);
