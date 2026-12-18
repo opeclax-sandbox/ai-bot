@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { DomUtils, parseDocument } from 'htmlparser2';
 import worker from '../src/index.js';
 
 const origin = 'https://preview.example';
@@ -87,17 +88,51 @@ test('health reports the environment and defaults to unknown', async () => {
   }
 });
 
-test('public preview and admin dashboard are served separately and assets are forwarded', async () => {
-  const publicPage = await request('/');
+test('public preview reports the catalog, provider, and environment status', async () => {
+  const publicPage = await request('/?source=preview');
   assert.equal(publicPage.status, 200);
   assert.match(publicPage.headers.get('content-type'), /^text\/html\b/);
   const landing = await publicPage.text();
   assert.match(landing, /HGXXX Preview/);
   assert.match(landing, /560 mục đang chờ xác minh/);
-  assert.match(landing, /Production chưa thay đổi/);
-  assert.match(landing, /không có tệp media/);
-  assert.doesNotMatch(landing, /<video\b/);
 
+  const document = parseDocument(landing);
+  const status = DomUtils.findOne(
+    (node) => node.attribs['aria-label'] === 'Trạng thái hệ thống', document.children,
+  );
+  assert.ok(status, 'expected a labeled system status section');
+  const panels = DomUtils.getElementsByTagName('article', status.children).map(DomUtils.textContent);
+  assert.ok(panels.some((panel) => /Danh mục thực\s*560\s*Chưa công khai/.test(panel)));
+  assert.ok(panels.some((panel) => /Provider\s*3\s*\/\s*3\s*Đang khóa/.test(panel)));
+  assert.ok(panels.some((panel) => /Môi trường\s*Preview\s*Production chưa thay đổi/.test(panel)));
+});
+
+test('public preview cards are labeled as demos and expose no playback or admin controls', async () => {
+  const document = parseDocument(await (await request('/')).text());
+  const catalog = DomUtils.getElementsByTagName('section', document.children).find((section) =>
+    DomUtils.getElementsByTagName('h2', section.children).some((heading) =>
+      DomUtils.textContent(heading).includes('Danh mục mẫu an toàn')),
+  );
+  assert.ok(catalog, 'expected a sample catalog section');
+  const cards = DomUtils.getElementsByTagName('article', catalog.children);
+  assert.ok(cards.length > 1, 'expected multiple sample cards');
+  for (const card of cards) {
+    assert.match(DomUtils.textContent(card), /MẪU\s*·\s*KHÔNG PHÁT/);
+    assert.match(DomUtils.textContent(card), /không có tệp media/);
+  }
+
+  for (const tag of ['video', 'audio', 'source', 'iframe', 'embed', 'object', 'script', 'form', 'input', 'button']) {
+    assert.equal(DomUtils.getElementsByTagName(tag, document.children).length, 0, `unexpected <${tag}>`);
+  }
+  const action = DomUtils.findOne(
+    (node) => Object.keys(node.attribs).some((attribute) => attribute.startsWith('on')) ||
+      (node.name === 'a' && node.attribs.href != null && !node.attribs.href.startsWith('#')),
+    document.children,
+  );
+  assert.equal(action, null, 'preview should not run inline handlers or link to another page');
+});
+
+test('GET /admin serves the admin dashboard', async () => {
   const adminPage = await request('/admin');
   assert.equal(adminPage.status, 200);
   assert.match(adminPage.headers.get('content-type'), /^text\/html\b/);
@@ -105,7 +140,9 @@ test('public preview and admin dashboard are served separately and assets are fo
   assert.match(dashboard, /AI BOT \/ CONTROL/);
   assert.match(dashboard, /id="token" type="password"/);
   assert.match(dashboard, /Nhật ký Telegram/);
+});
 
+test('requests for static assets reach the asset binding', async () => {
   const incoming = new Request(origin + '/assets/icon.svg?v=1');
   const outgoing = new Response('<svg/>', { headers: { 'content-type': 'image/svg+xml' } });
   const ASSETS = { fetch: (forwarded) => {
@@ -113,6 +150,25 @@ test('public preview and admin dashboard are served separately and assets are fo
     return outgoing;
   } };
   assert.equal(await worker.fetch(incoming, { ASSETS }), outgoing);
+});
+
+test('non-GET requests to the public and admin pages reach the asset binding unchanged', async (t) => {
+  for (const path of ['/', '/admin']) {
+    for (const method of ['HEAD', 'POST', 'OPTIONS']) {
+      await t.test(`${method} ${path}`, async (route) => {
+        const incoming = new Request(`${origin}${path}?source=test`, {
+          method,
+          body: method === 'POST' ? 'asset request' : undefined,
+        });
+        const outgoing = new Response(null, { status: 405 });
+        const ASSETS = { fetch: route.mock.fn(() => outgoing) };
+
+        assert.equal(await worker.fetch(incoming, { ASSETS }), outgoing);
+        assert.equal(ASSETS.fetch.mock.callCount(), 1);
+        assert.equal(ASSETS.fetch.mock.calls[0].arguments[0], incoming);
+      });
+    }
+  }
 });
 
 test('admin reads and deletes require a configured token before accessing storage', async () => {
