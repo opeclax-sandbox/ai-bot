@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy:preview": "wrangler deploy",
-    "typecheck": "node --check src/index.js && node --check src/catalog.js && node --check src/external-video.js",
+    "typecheck": "node --check src/index.js && node --check src/catalog.js && node --check src/external-video.js && node --check src/moderation.js",
     "test": "node --test",
     "build": "node scripts/prepare-player.mjs"
   },

@@ -5,11 +5,13 @@ import { test } from 'node:test';
 import worker from '../src/index.js';
 
 const migration = readFileSync(new URL('../migrations/0001_init.sql', import.meta.url), 'utf8');
+const moderationMigration = readFileSync(new URL('../migrations/0002_video_moderation.sql', import.meta.url), 'utf8');
 
 function migrate(t) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   db.exec(migration);
+  db.exec(moderationMigration);
   return db;
 }
 
