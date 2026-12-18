@@ -85,3 +85,42 @@ test('admin overview returns the newest 100 videos and 50 logs from the migrated
   assert.deepEqual(videos.map(({ id }) => id), Array.from({ length: 100 }, (_, i) => 'video-' + (101 - i)));
   assert.deepEqual(logs.map(({ content }) => content), Array.from({ length: 50 }, (_, i) => 'message-' + (51 - i)));
 });
+
+test('catalog reads the requested page from video storage and counts rows outside the page', async (t) => {
+  const db = migrate(t);
+  const insert = db.prepare(
+    "INSERT INTO videos (id, title, source_type, created_at) VALUES (?, ?, 'upload', ?)",
+  );
+  for (const [id, date] of [['old', '2026-12-15'], ['new', '2026-12-17'], ['middle', '2026-12-16']]) {
+    insert.run(id, id, date);
+  }
+
+  const env = {
+    ADMIN_TOKEN: 'admin',
+    DB: {
+      prepare(sql) {
+        const statement = db.prepare(sql);
+        return {
+          bind: (...args) => ({ all: async () => ({ results: statement.all(...args) }) }),
+          first: async () => statement.get(),
+        };
+      },
+    },
+    RIGHTS_DB: { prepare() { assert.fail('Video catalog reached the rights database'); } },
+  };
+
+  for (const [query, expectedLimit, expectedOffset, expectedIds] of [
+    ['limit=1&offset=1', 1, 1, ['middle']],
+    ['limit=1&offset=3', 1, 3, []],
+    ['limit=-3&offset=invalid', 1, 0, ['new']],
+    ['limit=invalid', 50, 0, ['new', 'middle', 'old']],
+  ]) {
+    const response = await worker.fetch(new Request('https://preview.example/api/catalog?' + query, {
+      headers: { authorization: 'Bearer admin' },
+    }), env);
+    assert.equal(response.status, 200, query);
+    const { limit, offset, total, items } = await response.json();
+    assert.deepEqual([limit, offset, total, items.map(({ id }) => id)],
+      [expectedLimit, expectedOffset, 3, expectedIds], query);
+  }
+});

@@ -72,3 +72,45 @@ test('MacCMS reads the dedicated rights registry with providers disabled by defa
   assert.deepEqual(providers.map(({ id }) => id).sort(), ['apiyutu', 'lbapi9', 'slapibf']);
   assert.ok(providers.every(({ enabled, endpointVerified }) => !enabled && !endpointVerified));
 });
+
+test('admin source listing reads RIGHTS_DB when the video database is also bound', async () => {
+  const source = { id: 'pending-clip', provider: 'hcclip', status: 'pending_review' };
+  const response = await worker.fetch(new Request(
+    'https://worker.example/api/admin/video-sources?status=pending_review&provider=hcclip',
+    { headers: { authorization: 'Bearer admin' } },
+  ), {
+    ADMIN_TOKEN: 'admin',
+    DB: { prepare() { assert.fail('Source administration reached the video database'); } },
+    RIGHTS_DB: {
+      prepare(sql) {
+        assert.match(sql, /\bFROM video_sources\b/);
+        return {
+          bind(...args) {
+            assert.deepEqual(args, ['pending_review', 'hcclip']);
+            return { all: async () => ({ results: [source] }) };
+          },
+        };
+      },
+    },
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { items: [source] });
+});
+
+test('rights routes report an unavailable binding without falling back to the video database', async () => {
+  const DB = { prepare() { assert.fail('Rights route reached the video database'); } };
+  for (const [path, error] of [
+    ['/api/maccms', 'rights_registry_unavailable'],
+    ['/api/video-catalog', 'database_unavailable'],
+    ['/api/video-sources/clip/playback', 'database_unavailable'],
+    ['/api/admin/video-sources', 'database_unavailable'],
+  ]) {
+    const response = await worker.fetch(new Request('https://worker.example' + path, {
+      headers: { authorization: 'Bearer admin' },
+    }), { DB, ADMIN_TOKEN: 'admin' });
+
+    assert.equal(response.status, 503, path);
+    assert.equal((await response.json()).error, error, path);
+  }
+});
