@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
     paths:
-      - "src/review-dashboard.js"
+      - "src/**"\n      - "functions/**"\n      - "public/**"\n      - "docs/**"\n      - "index.html"\n      - "src/review-dashboard.js"
       - ".github/workflows/deploy-preview.yml"
 
 permissions:
