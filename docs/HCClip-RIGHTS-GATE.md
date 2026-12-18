@@ -26,8 +26,14 @@ Failover no longer searches by title. It requires an approved `canonical_asset_i
 
 ## Preview setup
 
-1. Replace the placeholder D1 database ID in `wrangler.jsonc` with the actual Preview database ID.
-2. Apply migrations to the Preview database.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:5668e3115b27c273242997a14c6f4df22092a8eb7cd00d17ade6ccea9ed9b4dd -->
+
+1. Confirm that `RIGHTS_DB` in `wrangler.jsonc` points to the dedicated `ai-bot-preview` D1 database. The bot uses a separate `DB` binding for videos and logs.
+2. Apply the migrations in `migrations/rights` to `RIGHTS_DB`.
+
+<!-- /coderabbit-ai-generated:v1 -->
 3. Configure provider endpoints only after independent endpoint and rights checks.
 4. Keep provider rows disabled until endpoint verification is complete.
 5. Add item approval records only after documentary evidence is reviewed.

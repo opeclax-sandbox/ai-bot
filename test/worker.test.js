@@ -436,6 +436,81 @@ test('webhook saves a URL from a caption and uses the webhook origin without a p
   ]);
 });
 
+
+test('webhook returns a direct playback URL for a video link and trims trailing punctuation', async (t) => {
+  const calls = mockNetwork(t, { [bot + '/sendMessage']: telegramOk });
+  const DB = database();
+  const text = 'Play https://cdn.example/clip.mp4).';
+  await expectJson(await webhook(message({ text }), {
+    DB, BOT_TOKEN: 'fake-token', PUBLIC_BASE_URL: origin,
+  }), 200, { ok: true });
+  const [video] = DB.calls;
+  const [id] = video.args;
+  const reply = 'Đã lưu liên kết. Trang xem: ' + origin + '/watch/' + id
+    + '\nURL phát: https://cdn.example/clip.mp4';
+  assert.deepEqual(calls, [sent(7, reply)]);
+  assert.deepEqual(DB.calls, [
+    { operation: 'run', table: 'videos', args: [id, 'Link từ Mai', 'url', 'https://cdn.example/clip.mp4'] },
+    { operation: 'run', table: 'logs', args: ['42', 'Mai', text, reply] },
+  ]);
+});
+
+test('webhook preserves punctuation inside Telegram URL entities in text and captions', async (t) => {
+  mockNetwork(t, { [bot + '/sendMessage']: telegramOk });
+  const prefix = '🎬 Play (';
+  const url = 'https://cdn.example/clip.mp4?token=abc)!';
+  const content = prefix + url + ').';
+  const entities = [{ type: 'url', offset: prefix.length, length: url.length }];
+
+  for (const fields of [{ text: content, entities }, { caption: content, caption_entities: entities }]) {
+    const DB = database();
+    await expectJson(await webhook(message(fields), {
+      DB, BOT_TOKEN: 'fake-token', PUBLIC_BASE_URL: origin,
+    }), 200, { ok: true });
+    assert.equal(DB.calls[0].args[3], url);
+  }
+});
+
+test('webhook resolves supported article pages and replies with the extracted HLS stream', async (t) => {
+  const source = 'https://51cg1.com/archives/123/';
+  const stream = 'https://media.example/clip.m3u8?token=abc';
+  const config = JSON.stringify({ video: { url: stream } })
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;');
+  const calls = mockNetwork(t, {
+    [source]: () => new Response('<div data-config="' + config + '"></div>'),
+    [bot + '/sendMessage']: telegramOk,
+  });
+  const DB = database();
+  const text = 'Video: ' + source;
+  await expectJson(await webhook(message({ text }), {
+    DB, BOT_TOKEN: 'fake-token', PUBLIC_BASE_URL: origin,
+  }), 200, { ok: true });
+  const [id] = DB.calls[0].args;
+  const reply = 'Đã lưu liên kết. Trang xem: ' + origin + '/watch/' + id
+    + '\nURL phát: ' + stream;
+  assert.deepEqual(calls, [
+    { url: source, method: 'GET', body: undefined },
+    sent(7, reply),
+  ]);
+  assert.deepEqual(DB.calls, [
+    { operation: 'run', table: 'videos', args: [id, 'Link từ Mai', 'url', source] },
+    { operation: 'run', table: 'logs', args: ['42', 'Mai', text, reply] },
+  ]);
+});
+
+test('webhook rejects URLs containing embedded credentials without saving them', async (t) => {
+  const calls = mockNetwork(t, { [bot + '/sendMessage']: telegramOk });
+  const DB = database();
+  const text = 'https://user:password@cdn.example/clip.mp4';
+  const reply = 'URL không hợp lệ. Hãy gửi liên kết HTTP hoặc HTTPS không chứa thông tin đăng nhập.';
+  await expectJson(await webhook(message({ text }), { DB, BOT_TOKEN: 'fake-token' }), 200, { ok: true });
+  assert.deepEqual(calls, [sent(7, reply)]);
+  assert.deepEqual(DB.calls, [
+    { operation: 'run', table: 'logs', args: ['42', 'Mai', text, reply] },
+  ]);
+});
+
 const gemini = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=fake%2Bkey';
 
 test('webhook sends Gemini the full prompt, joins reply parts, and bounds stored logs', async (t) => {
@@ -606,3 +681,63 @@ for (const [name, botToken, routes, failPut, expectedCalls] of [
     assert.deepEqual(DB.calls, []);
   });
 }
+
+test('webhook falls back to the first visible URL when Telegram entity metadata is unusable', async (t) => {
+  const calls = mockNetwork(t, { [bot + '/sendMessage']: telegramOk });
+  const url = 'https://cdn.example/clip.mp4';
+  const prefix = 'Play (';
+  const text = prefix + url + ')! then https://cdn.example/other.mp4';
+  const valid = { type: 'url', offset: prefix.length, length: url.length };
+  const second = 'https://cdn.example/other.mp4';
+
+  for (const [label, entities] of [
+    ['missing array', valid],
+    ['null entity', [null]],
+    ['wrong type', [{ ...valid, type: 'text_link', url: second }]],
+    ['later URL', [{ type: 'url', offset: text.indexOf(second), length: second.length }]],
+    ['shifted offset', [{ ...valid, offset: valid.offset + 1 }]],
+    ['fractional length', [{ ...valid, length: valid.length - 0.5 }]],
+    ['zero length', [{ ...valid, length: 0 }]],
+    ['past end of text', [{ ...valid, length: text.length }]],
+  ]) {
+    const DB = database();
+    await expectJson(await webhook(message({ text, entities }), {
+      DB, BOT_TOKEN: 'fake-token',
+    }), 200, { ok: true });
+
+    const [video] = DB.calls;
+    const [id] = video.args;
+    const reply = 'Đã lưu liên kết. Trang xem: ' + origin + '/watch/' + id + '\nURL phát: ' + url;
+    assert.deepEqual(DB.calls, [
+      { operation: 'run', table: 'videos', args: [id, 'Link từ Mai', 'url', url] },
+      { operation: 'run', table: 'logs', args: ['42', 'Mai', text, reply] },
+    ], label);
+    assert.deepEqual(calls.at(-1), sent(7, reply), label);
+  }
+
+  assert.equal(calls.length, 8);
+});
+
+test('webhook saves the article and replies with its watch link when upstream is unavailable', async (t) => {
+  const source = 'https://51cg1.com/archives/123/';
+  const calls = mockNetwork(t, {
+    [source]: () => new Response(null, { status: 503 }),
+    [bot + '/sendMessage']: telegramOk,
+  });
+  const DB = database();
+  const caption = 'Video: <HTTPS://51cg1.com/archives/123/>';
+  await expectJson(await webhook(message({ caption }), {
+    DB, BOT_TOKEN: 'fake-token', PUBLIC_BASE_URL: 'https://watch.example///',
+  }), 200, { ok: true });
+
+  const [id] = DB.calls[0].args;
+  const reply = 'Đã lưu liên kết. Trang xem: https://watch.example/watch/' + id;
+  assert.deepEqual(calls, [
+    { url: source, method: 'GET', body: undefined },
+    sent(7, reply),
+  ]);
+  assert.deepEqual(DB.calls, [
+    { operation: 'run', table: 'videos', args: [id, 'Link từ Mai', 'url', source] },
+    { operation: 'run', table: 'logs', args: ['42', 'Mai', caption, reply] },
+  ]);
+});
