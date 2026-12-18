@@ -3,9 +3,14 @@ name: Deploy Cloudflare Preview Worker
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
     paths:
-      - "src/**"\n      - "functions/**"\n      - "public/**"\n      - "docs/**"\n      - "index.html"\n      - "src/review-dashboard.js"
+      - "src/**"
+      - "functions/**"
+      - "public/**"
+      - "docs/**"
+      - "index.html"
       - ".github/workflows/deploy-preview.yml"
 
 permissions:
