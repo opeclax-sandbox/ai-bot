@@ -29,9 +29,9 @@ export async function catalogResponse(request, env) {
   const offset = Math.max(0, Number.parseInt(url.searchParams.get('offset') || '0', 10) || 0);
   const [rows, count] = await Promise.all([
     env.DB.prepare(
-      'SELECT id,title,source_type,object_key,external_url,content_type,size_bytes,created_at FROM videos ORDER BY created_at DESC LIMIT ? OFFSET ?'
+      'SELECT id,title,source_type,object_key,external_url,content_type,size_bytes,created_at FROM videos WHERE moderation_status = \'approved\' ORDER BY created_at DESC LIMIT ? OFFSET ?'
     ).bind(limit, offset).all(),
-    env.DB.prepare('SELECT COUNT(*) AS total FROM videos').first(),
+    env.DB.prepare('SELECT COUNT(*) AS total FROM videos WHERE moderation_status = \'approved\'').first(),
   ]);
 
   const base = (env.PUBLIC_BASE_URL || url.origin).replace(/\/+$/, '');
