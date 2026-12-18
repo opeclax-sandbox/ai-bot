@@ -709,7 +709,7 @@ test('webhook falls back to the first visible URL when Telegram entity metadata 
     const [id] = video.args;
     const reply = 'Đã lưu liên kết. Trang xem: ' + origin + '/watch/' + id + '\nURL phát: ' + url;
     assert.deepEqual(DB.calls, [
-      { operation: 'run', table: 'videos', args: [id, 'Link từ Mai', 'url', url] },
+      { operation: 'run', table: 'videos', args: [id, 'Link từ Mai', 'url', url, 'pending'] },
       { operation: 'run', table: 'logs', args: ['42', 'Mai', text, reply] },
     ], label);
     assert.deepEqual(calls.at(-1), sent(7, reply), label);
