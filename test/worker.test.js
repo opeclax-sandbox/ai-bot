@@ -88,65 +88,32 @@ test('health reports the environment and defaults to unknown', async () => {
   }
 });
 
-test('public preview reports the catalog, provider, and environment status', async () => {
-  const publicPage = await request('/?source=preview');
-  assert.equal(publicPage.status, 200);
-  assert.match(publicPage.headers.get('content-type'), /^text\/html\b/);
-  assert.equal(publicPage.headers.get('x-content-type-options'), 'nosniff');
-  const landing = await publicPage.text();
-  assert.match(landing, /HGXXX Preview/);
-
-  const document = parseDocument(landing);
-  const notice = DomUtils.findOne((node) => node.attribs.role === 'status', document.children);
-  assert.ok(notice, 'expected an accessible catalog notice');
-  const noticeText = DomUtils.textContent(notice);
-  assert.match(noticeText, /Danh mục chưa được công khai/);
-  assert.match(noticeText, /560 mục đang chờ xác minh quyền phân phối, độ tuổi và sự đồng thuận/);
-
-  const status = DomUtils.findOne(
-    (node) => node.attribs['aria-label'] === 'Trạng thái hệ thống', document.children,
-  );
-  assert.ok(status, 'expected a labeled system status section');
-  const panels = DomUtils.getElementsByTagName('article', status.children).map(DomUtils.textContent);
-  assert.ok(panels.some((panel) => /Danh mục thực\s*560\s*Chưa công khai/.test(panel)));
-  assert.ok(panels.some((panel) => /Provider\s*3\s*\/\s*3\s*Đang khóa/.test(panel)));
-  assert.ok(panels.some((panel) => /Môi trường\s*Preview\s*Production chưa thay đổi/.test(panel)));
+test('public homepage provides a catalog and player without admin controls', async () => {
+  const response = await request('/?source=preview');
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type'), /^text\/html\b/);
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  const document = parseDocument(await response.text());
+  const byId = (id) => DomUtils.findOne((node) => node.attribs.id === id, document.children);
+  assert.ok(byId('catalog'));
+  assert.equal(byId('play-demo')?.name, 'button');
+  const links = DomUtils.getElementsByTagName('a', document.children).map((node) => node.attribs.href);
+  assert.ok(links.includes('https://peach.blender.org/'));
+  assert.ok(links.includes('https://creativecommons.org/licenses/by/3.0/'));
+  assert.equal(byId('video')?.name, 'video');
+  assert.ok(Object.hasOwn(byId('video').attribs, 'controls'));
+  assert.ok(DomUtils.getElementsByTagName('script', document.children).some((node) => node.attribs.src === '/home.js'));
+  assert.equal(byId('token'), null);
 });
 
-test('public preview cards are labeled as demos and expose no playback or admin controls', async () => {
-  const document = parseDocument(await (await request('/')).text());
-  const catalog = DomUtils.getElementsByTagName('section', document.children).find((section) =>
-    DomUtils.getElementsByTagName('h2', section.children).some((heading) =>
-      DomUtils.textContent(heading).includes('Danh mục mẫu an toàn')),
-  );
-  assert.ok(catalog, 'expected a sample catalog section');
-  const cards = DomUtils.getElementsByTagName('article', catalog.children);
-  assert.ok(cards.length > 1, 'expected multiple sample cards');
-  for (const card of cards) {
-    assert.match(DomUtils.textContent(card), /MẪU\s*·\s*KHÔNG PHÁT/);
-    assert.match(DomUtils.textContent(card), /không có tệp media/);
-  }
-
-  for (const tag of ['video', 'audio', 'source', 'iframe', 'embed', 'object', 'script', 'form', 'input', 'button']) {
-    assert.equal(DomUtils.getElementsByTagName(tag, document.children).length, 0, `unexpected <${tag}>`);
-  }
-  const action = DomUtils.findOne(
-    (node) => Object.keys(node.attribs).some((attribute) => attribute.startsWith('on')) ||
-      (node.name === 'a' && node.attribs.href != null && !node.attribs.href.startsWith('#')),
-    document.children,
-  );
-  assert.equal(action, null, 'preview should not run inline handlers or link to another page');
-});
-
-test('public preview renders without fetching live catalog data or static assets', async (t) => {
+test('public homepage renders without server-side catalog or asset access', async (t) => {
   const networkCalls = mockNetwork(t);
   const DB = database();
   const VIDEOS = { get: t.mock.fn() };
   const ASSETS = { fetch: t.mock.fn() };
-
   const response = await request('/', { DB, VIDEOS, ASSETS, APP_ENV: 'production' });
   assert.equal(response.status, 200);
-  assert.match(await response.text(), /PREVIEW · KHÔNG PHẢI PRODUCTION/);
+  assert.match(await response.text(), /PREVIEW/);
   assert.deepEqual(DB.calls, []);
   assert.equal(VIDEOS.get.mock.callCount(), 0);
   assert.equal(ASSETS.fetch.mock.callCount(), 0);
@@ -179,7 +146,6 @@ test('GET paths that only resemble /admin reach the asset binding unchanged', as
       const incoming = new Request(new URL(path, origin));
       const outgoing = new Response('asset binding response', { status: 404 });
       const ASSETS = { fetch: route.mock.fn(() => outgoing) };
-
       assert.equal(await worker.fetch(incoming, { ASSETS }), outgoing);
       assert.equal(ASSETS.fetch.mock.callCount(), 1);
       assert.equal(ASSETS.fetch.mock.calls[0].arguments[0], incoming);
