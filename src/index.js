@@ -1,6 +1,7 @@
 import { onRequest as handleMacCMS } from "../functions/api/maccms.js";
 import { handleVideoSources } from "../functions/api/video-sources.js";
 import { externalVideos, safeExternalUrl } from './external-video.js';
+import { catalogResponse } from './catalog.js';
 const json = (data, status=200) => new Response(JSON.stringify(data), {status, headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
 const html = (body, status=200) => new Response(body,{status,headers:{"content-type":"text/html; charset=utf-8","x-content-type-options":"nosniff"}});
 const id = () => crypto.randomUUID();
@@ -60,13 +61,25 @@ async function handleTelegram(update, env, webhookUrl) {
     const base=(env.PUBLIC_BASE_URL||new URL(webhookUrl).origin).replace(/\/+$/, "");
     reply="Đã lưu video: "+base+"/watch/"+videoId;
   } else if (text) {
-    const match=text.match(/https?:\/\/[^\s]+/);
-    if(match) {
+    const match=text.match(/https?:\/\/[^\s<>"']+/i);
+    const entities=msg.text ? msg.entities : msg.caption_entities;
+    // Telegram entity offsets and lengths use the same UTF-16 units as JS strings.
+    const entity=match && Array.isArray(entities) && entities.find(item =>
+      item?.type==="url" && item.offset===match.index && Number.isInteger(item.length)
+      && item.length>0 && item.length<=text.length-item.offset);
+    const candidate=entity ? text.slice(entity.offset,entity.offset+entity.length)
+      : match?.[0].replace(/[),.;!?]+$/, "");
+    const sourceUrl=candidate ? safeExternalUrl(candidate) : null;
+    if(sourceUrl) {
       const videoId=id();
       await env.DB.prepare("INSERT INTO videos (id,title,source_type,external_url) VALUES (?,?,?,?)")
-        .bind(videoId,"Link từ "+(user.first_name||"Telegram"),"url",match[0]).run();
-      reply="Đã lưu liên kết. Trang xem: "+(env.PUBLIC_BASE_URL||new URL(webhookUrl).origin).replace(/\/+$/, "")+"/watch/"+videoId;
-    } else reply=await askGemini(text,env);
+        .bind(videoId,"Link từ "+(user.first_name||"Telegram"),"url",sourceUrl).run();
+      const base=(env.PUBLIC_BASE_URL||new URL(webhookUrl).origin).replace(/\/+$/, "");
+      reply="Đã lưu liên kết. Trang xem: "+base+"/watch/"+videoId;
+      const streams=await externalVideos(sourceUrl);
+      if(streams.length) reply+="\nURL phát: "+streams[0].url;
+    } else if(match) reply="URL không hợp lệ. Hãy gửi liên kết HTTP hoặc HTTPS không chứa thông tin đăng nhập.";
+    else reply=await askGemini(text,env);
   } else return;
   await telegram("sendMessage",env,{chat_id:msg.chat.id,text:reply});
   await log(env,user,text,reply);
@@ -143,9 +156,10 @@ async function watch(id, env) {
 export default {
  async fetch(request,env) {
   const url=new URL(request.url), path=url.pathname;
-  if (path === "/api/maccms" && request.method === "GET") return handleMacCMS({ request, env });
-  if (path.startsWith("/api/admin/video-sources") || path === "/api/video-catalog" || /^\/api\/video-sources\/[^/]+\/playback$/.test(path)) return handleVideoSources({ request, env });
+  if (path === "/api/maccms" && request.method === "GET") return handleMacCMS({ request, env: { ...env, DB: env.RIGHTS_DB } });
+  if (path.startsWith("/api/admin/video-sources") || path === "/api/video-catalog" || /^\/api\/video-sources\/[^/]+\/playback$/.test(path)) return handleVideoSources({ request, env: { ...env, DB: env.RIGHTS_DB } });
   if(request.method==="GET" && path==="/api/health") return json({ok:true,service:"ai-bot",environment:env.APP_ENV||"unknown"});
+  if(request.method==="GET" && path==="/api/catalog") return catalogResponse(request,env);
   if(request.method==="POST" && path==="/api/telegram/webhook") {
     if(env.TELEGRAM_WEBHOOK_SECRET && request.headers.get("x-telegram-bot-api-secret-token")!==env.TELEGRAM_WEBHOOK_SECRET) return json({error:"unauthorized"},401);
     try {await handleTelegram(await request.json(),env,request.url);return json({ok:true});} catch(e){return json({error:"webhook_failed"},500);}

@@ -7,7 +7,7 @@ import worker from '../src/index.js';
 test('catalog and playback use the current verified rights before checking expiry', async (t) => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  db.exec(readFileSync(new URL('../migrations/0003_video_source_governance.sql', import.meta.url), 'utf8'));
+  db.exec(readFileSync(new URL('../migrations/rights/0003_video_source_governance.sql', import.meta.url), 'utf8'));
 
   const addSource = db.prepare(`
     INSERT INTO video_sources (id, provider, title, stream_url, status, imported_by)
@@ -35,7 +35,7 @@ test('catalog and playback use the current verified rights before checking expir
   addRights.run('renewed-new', 'renewed', recent, valid);
 
   const env = {
-    DB: {
+    RIGHTS_DB: {
       prepare(sql) {
         const statement = db.prepare(sql);
         return {
@@ -53,4 +53,64 @@ test('catalog and playback use the current verified rights before checking expir
   assert.equal((await get('/api/video-sources/superseded/playback')).status, 423);
   assert.equal((await get('/api/video-sources/single/playback')).status, 200);
   assert.equal((await get('/api/video-sources/renewed/playback')).status, 200);
+});
+
+test('MacCMS reads the dedicated rights registry with providers disabled by default', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(readFileSync(new URL('../migrations/rights/0002_hcclip_rights_gate.sql', import.meta.url), 'utf8'));
+
+  const response = await worker.fetch(new Request('https://worker.example/api/maccms'), {
+    RIGHTS_DB: {
+      prepare: (sql) => ({ all: async () => ({ results: db.prepare(sql).all() }) }),
+    },
+  });
+  assert.equal(response.status, 200);
+  const { configured, playbackDefault, providers } = await response.json();
+  assert.equal(configured, false);
+  assert.equal(playbackDefault, 'locked');
+  assert.deepEqual(providers.map(({ id }) => id).sort(), ['apiyutu', 'lbapi9', 'slapibf']);
+  assert.ok(providers.every(({ enabled, endpointVerified }) => !enabled && !endpointVerified));
+});
+
+test('admin source listing reads RIGHTS_DB when the video database is also bound', async () => {
+  const source = { id: 'pending-clip', provider: 'hcclip', status: 'pending_review' };
+  const response = await worker.fetch(new Request(
+    'https://worker.example/api/admin/video-sources?status=pending_review&provider=hcclip',
+    { headers: { authorization: 'Bearer admin' } },
+  ), {
+    ADMIN_TOKEN: 'admin',
+    DB: { prepare() { assert.fail('Source administration reached the video database'); } },
+    RIGHTS_DB: {
+      prepare(sql) {
+        assert.match(sql, /\bFROM video_sources\b/);
+        return {
+          bind(...args) {
+            assert.deepEqual(args, ['pending_review', 'hcclip']);
+            return { all: async () => ({ results: [source] }) };
+          },
+        };
+      },
+    },
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { items: [source] });
+});
+
+test('rights routes report an unavailable binding without falling back to the video database', async () => {
+  const DB = { prepare() { assert.fail('Rights route reached the video database'); } };
+  for (const [path, error] of [
+    ['/api/maccms', 'rights_registry_unavailable'],
+    ['/api/video-catalog', 'database_unavailable'],
+    ['/api/video-sources/clip/playback', 'database_unavailable'],
+    ['/api/admin/video-sources', 'database_unavailable'],
+  ]) {
+    const response = await worker.fetch(new Request('https://worker.example' + path, {
+      headers: { authorization: 'Bearer admin' },
+    }), { DB, ADMIN_TOKEN: 'admin' });
+
+    assert.equal(response.status, 503, path);
+    assert.equal((await response.json()).error, error, path);
+  }
 });
