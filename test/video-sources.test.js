@@ -33,6 +33,12 @@ test('catalog and playback use the current verified rights before checking expir
   addSource.run('renewed');
   addRights.run('renewed-old', 'renewed', recent, expired);
   addRights.run('renewed-new', 'renewed', recent, valid);
+  addSource.run('unsafe-description');
+  addRights.run('unsafe-rights', 'unsafe-description', recent, valid);
+  db.prepare("UPDATE video_sources SET description='hidden camera' WHERE id='unsafe-description'").run();
+  addSource.run('pending');
+  db.prepare("UPDATE video_sources SET status='pending_review' WHERE id='pending'").run();
+  addRights.run('pending-rights', 'pending', recent, valid);
 
   const env = {
     RIGHTS_DB: {
@@ -53,6 +59,8 @@ test('catalog and playback use the current verified rights before checking expir
   assert.equal((await get('/api/video-sources/superseded/playback')).status, 423);
   assert.equal((await get('/api/video-sources/single/playback')).status, 200);
   assert.equal((await get('/api/video-sources/renewed/playback')).status, 200);
+  assert.equal((await get('/api/video-sources/unsafe-description/playback')).status, 423);
+  assert.equal((await get('/api/video-sources/pending/playback')).status, 423);
 });
 
 test('MacCMS reads the dedicated rights registry with providers disabled by default', async (t) => {

@@ -74,11 +74,11 @@ export async function handleVideoSources({request,env}){
      AND r.verified_by IS NOT NULL AND r.verified_at IS NOT NULL AND julianday(r.valid_until) > julianday('now')
    ORDER BY s.updated_at DESC LIMIT 200
   `).all();
-  return json({items:rows.results||[]});
+  return json({items:(rows.results||[]).filter(row=>!unsafe(row))});
  }
  if(path.startsWith("/api/video-sources/")&&path.endsWith("/playback")&&request.method==="GET"){
   const id=decodeURIComponent(path.split("/")[3]||"");
-  const row=await env.DB.prepare("SELECT id,provider,title,stream_url,stream_type,status FROM video_sources WHERE id=?").bind(id).first();
+  const row=await env.DB.prepare("SELECT id,provider,title,description,category,stream_url,stream_type,status FROM video_sources WHERE id=?").bind(id).first();
   if(!row||row.status!=="approved"||unsafe(row)||!await rightsEligible(env,id))return json({error:"playback_locked"},423);
   if(!https(row.stream_url))return json({error:"playback_url_unavailable"},404);
   return json({id:row.id,provider:row.provider,title:row.title,stream_url:row.stream_url,stream_type:row.stream_type});
