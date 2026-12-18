@@ -127,7 +127,7 @@ function mapItem(item, provider) {
     title: restricted ? "Nội dung cần rà soát" : (item.vod_name || "Untitled"),
     category: restricted ? "Đang rà soát" : (item.type_name || "Uncategorized"),
     categoryId: String(item.type_id || ""),
-    poster_url: restricted ? null : resolvePoster(item.vod_pic, provider.base_url),
+    poster_url: null,
     year: restricted ? "" : (item.vod_year || ""),
     area: restricted ? "" : (item.vod_area || ""),
     remarks: restricted ? "" : (item.vod_remarks || ""),
@@ -195,6 +195,7 @@ export async function onRequest({ request, env }) {
           const approved = rightsRecordEligible(record);
           mapped.rightsStatus = approved ? "approved" : (record?.rights_status || "pending_review");
           mapped.playbackAvailable = approved;
+          if (approved) mapped.poster_url = resolvePoster(item.vod_pic, provider.base_url);
         }
         return mapped;
       }));
@@ -230,6 +231,7 @@ export async function onRequest({ request, env }) {
       }
       mapped.rightsStatus = "approved";
       mapped.playbackAvailable = true;
+      mapped.poster_url = resolvePoster(item.vod_pic, provider.base_url);
       const sources = parsePlayback(item);
       return json({
         item: mapped,
