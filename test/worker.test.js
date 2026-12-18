@@ -37,7 +37,7 @@ function database({ first = null, rows = {}, events = [] } = {}) {
         },
         async first() {
           record('first');
-          return first;
+          return first && { moderation_status: 'approved', ...first };
         },
         async all() {
           record('all');
