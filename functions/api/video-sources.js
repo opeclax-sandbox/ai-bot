@@ -86,6 +86,37 @@ export async function handleVideoSources({request,env}){
  if(!path.startsWith("/api/admin/video-sources"))return json({error:"not_found"},404);
  if(!await isAdmin(request,env))return json({error:"unauthorized"},401);
  const who=actor(env);
+ if(path==="/api/admin/video-sources/review-bulk"&&request.method==="POST"){
+  let body;try{body=await request.json();}catch{return json({error:"invalid_json"},400);}
+  const action=String(body.action||""),reason=String(body.reason||"").trim();
+  const ids=Array.isArray(body.source_ids)?[...new Set(body.source_ids.filter(x=>typeof x==="string"&&x.length>0))]:[];
+  if(!["approve","reject"].includes(action)||!reason||reason.length>1000||!ids.length||ids.length>50)
+   return json({error:"action_reason_and_1_to_50_source_ids_required"},400);
+  const placeholders=ids.map(()=>"?").join(",");
+  const rows=await env.DB.prepare("SELECT * FROM video_sources WHERE id IN ("+placeholders+")").bind(...ids).all();
+  const byId=new Map((rows.results||[]).map(row=>[row.id,row]));
+  const missing=ids.filter(id=>!byId.has(id));
+  const notPending=ids.filter(id=>byId.has(id)&&byId.get(id).status!=="pending_review");
+  const ineligible=[];
+  if(action==="approve"){
+   for(const id of ids){
+    const row=byId.get(id);
+    if(row&&(unsafe(row)||!await rightsEligible(env,id)))ineligible.push(id);
+   }
+  }
+  if(missing.length||notPending.length||ineligible.length)
+   return json({ok:false,error:"bulk_review_precheck_failed",applied:0,missing,not_pending:notPending,ineligible},409);
+  const statements=[];
+  for(const sourceId of ids){
+   const source=byId.get(sourceId),next=action==="approve"?"approved":"rejected";
+   statements.push(env.DB.prepare("INSERT INTO video_source_reviews (id,source_id,reviewer_id,action,reason,previous_status,new_status) VALUES (?,?,?,?,?,?,?)")
+    .bind(uuid(),sourceId,who,action,reason,source.status,next));
+   statements.push(env.DB.prepare("UPDATE video_sources SET status=?,updated_at=datetime('now') WHERE id=? AND status='pending_review'").bind(next,sourceId));
+   statements.push(eventStatement(env,sourceId,who,action,source,{status:next},reason));
+  }
+  await env.DB.batch(statements);
+  return json({ok:true,action,applied:ids.length,source_ids:ids,status:action==="approve"?"approved":"rejected"});
+ }
  if(path==="/api/admin/video-sources"&&request.method==="GET"){
   const status=url.searchParams.get("status"),provider=url.searchParams.get("provider");
   const where=[],bind=[];
