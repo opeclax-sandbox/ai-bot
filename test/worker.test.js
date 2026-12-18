@@ -92,11 +92,17 @@ test('public preview reports the catalog, provider, and environment status', asy
   const publicPage = await request('/?source=preview');
   assert.equal(publicPage.status, 200);
   assert.match(publicPage.headers.get('content-type'), /^text\/html\b/);
+  assert.equal(publicPage.headers.get('x-content-type-options'), 'nosniff');
   const landing = await publicPage.text();
   assert.match(landing, /HGXXX Preview/);
-  assert.match(landing, /560 mục đang chờ xác minh/);
 
   const document = parseDocument(landing);
+  const notice = DomUtils.findOne((node) => node.attribs.role === 'status', document.children);
+  assert.ok(notice, 'expected an accessible catalog notice');
+  const noticeText = DomUtils.textContent(notice);
+  assert.match(noticeText, /Danh mục chưa được công khai/);
+  assert.match(noticeText, /560 mục đang chờ xác minh quyền phân phối, độ tuổi và sự đồng thuận/);
+
   const status = DomUtils.findOne(
     (node) => node.attribs['aria-label'] === 'Trạng thái hệ thống', document.children,
   );
@@ -132,8 +138,23 @@ test('public preview cards are labeled as demos and expose no playback or admin 
   assert.equal(action, null, 'preview should not run inline handlers or link to another page');
 });
 
-test('GET /admin serves the admin dashboard', async () => {
-  const adminPage = await request('/admin');
+test('public preview renders without fetching live catalog data or static assets', async (t) => {
+  const networkCalls = mockNetwork(t);
+  const DB = database();
+  const VIDEOS = { get: t.mock.fn() };
+  const ASSETS = { fetch: t.mock.fn() };
+
+  const response = await request('/', { DB, VIDEOS, ASSETS, APP_ENV: 'production' });
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /PREVIEW · KHÔNG PHẢI PRODUCTION/);
+  assert.deepEqual(DB.calls, []);
+  assert.equal(VIDEOS.get.mock.callCount(), 0);
+  assert.equal(ASSETS.fetch.mock.callCount(), 0);
+  assert.deepEqual(networkCalls, []);
+});
+
+test('GET /admin serves the admin dashboard even with a query string', async () => {
+  const adminPage = await request('/admin?source=bookmark');
   assert.equal(adminPage.status, 200);
   assert.match(adminPage.headers.get('content-type'), /^text\/html\b/);
   const dashboard = await adminPage.text();
@@ -150,6 +171,20 @@ test('requests for static assets reach the asset binding', async () => {
     return outgoing;
   } };
   assert.equal(await worker.fetch(incoming, { ASSETS }), outgoing);
+});
+
+test('GET paths that only resemble /admin reach the asset binding unchanged', async (t) => {
+  for (const path of ['/admin/', '/admin.css', '/Admin']) {
+    await t.test(path, async (route) => {
+      const incoming = new Request(new URL(path, origin));
+      const outgoing = new Response('asset binding response', { status: 404 });
+      const ASSETS = { fetch: route.mock.fn(() => outgoing) };
+
+      assert.equal(await worker.fetch(incoming, { ASSETS }), outgoing);
+      assert.equal(ASSETS.fetch.mock.callCount(), 1);
+      assert.equal(ASSETS.fetch.mock.calls[0].arguments[0], incoming);
+    });
+  }
 });
 
 test('non-GET requests to the public and admin pages reach the asset binding unchanged', async (t) => {
