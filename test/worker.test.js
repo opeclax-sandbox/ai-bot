@@ -390,6 +390,22 @@ test('webhook returns a direct playback URL for a video link and trims trailing 
   ]);
 });
 
+test('webhook preserves punctuation inside Telegram URL entities in text and captions', async (t) => {
+  mockNetwork(t, { [bot + '/sendMessage']: telegramOk });
+  const prefix = '🎬 Play (';
+  const url = 'https://cdn.example/clip.mp4?token=abc)!';
+  const content = prefix + url + ').';
+  const entities = [{ type: 'url', offset: prefix.length, length: url.length }];
+
+  for (const fields of [{ text: content, entities }, { caption: content, caption_entities: entities }]) {
+    const DB = database();
+    await expectJson(await webhook(message(fields), {
+      DB, BOT_TOKEN: 'fake-token', PUBLIC_BASE_URL: origin,
+    }), 200, { ok: true });
+    assert.equal(DB.calls[0].args[3], url);
+  }
+});
+
 test('webhook resolves supported article pages and replies with the extracted HLS stream', async (t) => {
   const source = 'https://51cg1.com/archives/123/';
   const stream = 'https://media.example/clip.m3u8?token=abc';

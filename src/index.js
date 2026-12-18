@@ -62,7 +62,14 @@ async function handleTelegram(update, env, webhookUrl) {
     reply="Đã lưu video: "+base+"/watch/"+videoId;
   } else if (text) {
     const match=text.match(/https?:\/\/[^\s<>"']+/i);
-    const sourceUrl=match ? safeExternalUrl(match[0].replace(/[),.;!?]+$/, "")) : null;
+    const entities=msg.text ? msg.entities : msg.caption_entities;
+    // Telegram entity offsets and lengths use the same UTF-16 units as JS strings.
+    const entity=match && Array.isArray(entities) && entities.find(item =>
+      item?.type==="url" && item.offset===match.index && Number.isInteger(item.length)
+      && item.length>0 && item.length<=text.length-item.offset);
+    const candidate=entity ? text.slice(entity.offset,entity.offset+entity.length)
+      : match?.[0].replace(/[),.;!?]+$/, "");
+    const sourceUrl=candidate ? safeExternalUrl(candidate) : null;
     if(sourceUrl) {
       const videoId=id();
       await env.DB.prepare("INSERT INTO videos (id,title,source_type,external_url) VALUES (?,?,?,?)")
