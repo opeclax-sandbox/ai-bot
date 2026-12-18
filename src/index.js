@@ -186,14 +186,16 @@ export default {
     });
     return handleVideoSources({ request: adapted, env: { ...env, DB: env.RIGHTS_DB } });
   }
-  // Preview-only, read-only diagnostic. Requires an explicit Bearer token; never accepts query-string credentials.
+  // Preview-only, read-only diagnostic. Invoke the authoritative handler directly; do not self-fetch this Worker.
   if (path === "/api/admin/diagnostics/video-sources" && request.method === "GET") {
+    if (env.APP_ENV !== "preview") return json({ error: "not_found" }, 404);
     const supplied = request.headers.get("authorization")?.replace(/^Bearer\\s+/i, "") || "";
     if (!env.ADMIN_TOKEN || supplied !== env.ADMIN_TOKEN) return json({ error: "unauthorized" }, 401);
     try {
-      const upstream = await fetch(new Request(new URL("/api/admin/video-sources", url.origin), {
+      const internalRequest = new Request(new URL("/api/admin/video-sources", url.origin), {
         method: "GET", headers: { "authorization": "Bearer " + env.ADMIN_TOKEN, "accept": "application/json" }
-      }));
+      });
+      const upstream = await handleVideoSources({ request: internalRequest, env: { ...env, DB: env.RIGHTS_DB } });
       let payload = {};
       try { payload = await upstream.json(); } catch { payload = {}; }
       if (!upstream.ok) return json({ status: upstream.status, ok: false, count: 0, items: [] }, upstream.status);
