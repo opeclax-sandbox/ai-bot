@@ -73,7 +73,7 @@ async function handleTelegram(update, env, webhookUrl) {
     const sourceUrl=candidate ? safeExternalUrl(candidate) : null;
     if(sourceUrl) {
       const videoId=id();
-      await env.DB.prepare("INSERT INTO videos (id,title,source_type,external_url) VALUES (?,?,?,?)")
+      await env.DB.prepare("INSERT INTO videos (id,title,source_type,external_url,moderation_status) VALUES (?,?,?,?,?)")
         .bind(videoId,"Link từ "+(user.first_name||"Telegram"),"url",sourceUrl,"pending").run();
       const base=(env.PUBLIC_BASE_URL||new URL(webhookUrl).origin).replace(/\/+$/, "");
       reply="Đã lưu liên kết. Trang xem: "+base+"/watch/"+videoId;
@@ -177,6 +177,7 @@ export default {
     const [videos,logs]=await Promise.all([env.DB.prepare("SELECT id,title,source_type,external_url,size_bytes,created_at FROM videos ORDER BY created_at DESC LIMIT 100").all(),env.DB.prepare("SELECT user_name,content,reply,created_at FROM logs ORDER BY id DESC LIMIT 50").all()]);
     return json({videos:videos.results||[],logs:logs.results||[],botConfigured:Boolean(env.BOT_TOKEN)});
   }
+  if(path.startsWith("/api/admin/videos/") && path.endsWith("/status") && request.method==="PATCH") return moderationResponse(request,env);
   if(path.startsWith("/api/admin/videos/") && request.method==="DELETE") {
     if(!await admin(request,env)) return json({error:"unauthorized"},401);
     const videoId=decodeURIComponent(path.split("/").pop()), v=await env.DB.prepare("SELECT object_key FROM videos WHERE id=?").bind(videoId).first();
