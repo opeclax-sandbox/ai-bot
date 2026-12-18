@@ -8,7 +8,7 @@ const hls = 'https://media.example/clip.m3u8?token=a&part=1';
 const htmlAttribute = value => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
 const player = url => `<div data-config="${htmlAttribute(JSON.stringify({ video: { url } }))}"></div>`;
 const watch = (url) => worker.fetch(new Request('https://preview.example/watch/clip'), {
-  DB: { prepare() { return { bind() { return this; }, async first() { return { title: 'Clip', external_url: url }; } }; } },
+  DB: { prepare() { return { bind() { return this; }, async first() { return { title: 'Clip', external_url: url, moderation_status: 'approved' }; } }; } },
 });
 
 test('recognizes direct video URLs and rejects unsafe schemes', async (t) => {
