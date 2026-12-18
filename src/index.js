@@ -189,7 +189,8 @@ export default {
   // Preview-only, read-only diagnostic. Invoke the authoritative handler directly; do not self-fetch this Worker.
   if (path === "/api/admin/diagnostics/video-sources" && request.method === "GET") {
     if (env.APP_ENV !== "preview") return json({ error: "not_found" }, 404);
-    const authorization = request.headers.get("authorization") || "";\n    const supplied = authorization.match(/^Bearer[ \\t]+(.+)$/i)?.[1] || "";
+    const authorization = request.headers.get("authorization") || "";
+    const supplied = authorization.match(/^Bearer\s+(.+)$/i)?.[1] || "";
     if (!env.ADMIN_TOKEN || supplied !== env.ADMIN_TOKEN) return json({ error: "unauthorized" }, 401);
     try {
       const internalRequest = new Request(new URL("/api/admin/video-sources", url.origin), {
