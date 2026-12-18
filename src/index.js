@@ -3,6 +3,7 @@ import { handleVideoSources } from "../functions/api/video-sources.js";
 import { externalVideos, safeExternalUrl } from './external-video.js';
 import { catalogResponse } from './catalog.js';
 import { moderationResponse } from './moderation.js';
+import { reviewDashboard } from './review-dashboard.js';
 const json = (data, status=200) => new Response(JSON.stringify(data), {status, headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
 const html = (body, status=200) => new Response(body,{status,headers:{"content-type":"text/html; charset=utf-8","x-content-type-options":"nosniff"}});
 const id = () => crypto.randomUUID();
@@ -158,30 +159,6 @@ async function watch(id, env) {
  const analyticsScript='<script>window.va=window.va||function(){(window.vaq=window.vaq||[]).push(arguments);};</script><script defer src="/_vercel/insights/script.js"></script>';
  const scripts=(videos.some(video=>video.hls)?'<script defer src="/vendor/hls.min.js"></script><script defer src="/player.js"></script>':'')+analyticsScript;
  return html(`<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(v.title)}</title><style>body{background:#090a0c;color:#eee;font:16px system-ui;margin:0;padding:24px}main{max-width:760px;margin:auto}video{margin-top:24px}a{color:#aaa}</style><main><a href="/">AI BOT</a><h1>${esc(v.title)}</h1>${player}${link}</main>${scripts}</html>`);
-}
-function reviewDashboard() {
- return `<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><title>HGXXX · Review Queue</title><style>
- *{box-sizing:border-box}body{margin:0;background:#08090b;color:#f5f5f5;font:14px system-ui}main{max-width:760px;margin:auto;padding:22px 16px 48px}header{padding:12px 0 18px;border-bottom:1px solid #303238}h1{font-size:20px;margin:0}h2{font-size:16px;margin:0 0 12px}.muted,small{color:#9ba0aa}.panel{border:1px solid #303238;padding:14px;margin-top:14px}input,select,textarea,button{width:100%;border:1px solid #555b65;border-radius:0;background:#0d0e11;color:#fff;padding:11px;font:inherit;margin-top:8px}button{background:#fff;color:#000;font-weight:700;cursor:pointer}.actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}.actions .reject{background:#0d0e11;color:#fff}.item{display:flex;gap:10px;align-items:flex-start;padding:12px 0;border-bottom:1px solid #292b30}.item input{width:18px;min-width:18px;margin:3px 0}.item strong{display:block;overflow-wrap:anywhere}.meta{font-size:12px;color:#9ba0aa;margin-top:4px}.status{min-height:22px;margin-top:10px;color:#b9c3cc}button:disabled{opacity:.45;cursor:not-allowed}
- </style><main><header><h1>HGXXX / VIDEO REVIEW</h1><small>PREVIEW · BULK REVIEW</small></header><section class="panel"><h2>Admin authentication</h2><input id="token" type="password" autocomplete="off" placeholder="ADMIN_TOKEN"><button id="connect">Kết nối hàng đợi</button><p class="muted">Token chỉ giữ trong bộ nhớ trang hiện tại.</p></section><section class="panel"><h2>Hàng đợi chờ duyệt</h2><div class="actions"><button id="refresh">Làm mới</button><button id="selectAll">Chọn tất cả trang</button></div><p id="summary" class="muted">Chưa tải dữ liệu.</p><div id="items"></div><label for="reason">Lý do / ghi chú kiểm duyệt</label><textarea id="reason" rows="3" maxlength="1000" placeholder="Nhập lý do bắt buộc"></textarea><div class="actions"><button id="approve">Duyệt các mục đã chọn</button><button id="reject" class="reject">Từ chối các mục đã chọn</button></div><p id="status" class="status" role="status"></p></section></main><script>
- let token='',items=[],selected=new Set();
- const $=id=>document.getElementById(id);
- const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
- async function api(path,options={}){const r=await fetch(path,{...options,headers:{authorization:'Bearer '+token,'content-type':'application/json',...(options.headers||{})}});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||('HTTP '+r.status));return d}
- function render(){ $('summary').textContent=items.length+' mục đang chờ duyệt · đã chọn '+selected.size;
-  $('items').innerHTML=items.map(v=>'<label class="item"><input type="checkbox" data-id="'+esc(v.id)+'" '+(selected.has(v.id)?'checked':'')+'><span><strong>'+esc(v.title||'Không có tiêu đề')+'</strong><span class="meta">'+esc(v.provider)+' · '+esc(v.category||'Chưa phân loại')+' · '+esc(v.status)+'</span></span></label>').join('')||'<p class="muted">Không có mục chờ duyệt.</p>';
-  $('approve').disabled=!selected.size;$('reject').disabled=!selected.size;
- }
- async function load(){try{const d=await api('/api/admin/video-sources?status=pending_review');items=(d.items||[]).slice(0,50);selected=new Set([...selected].filter(id=>items.some(v=>v.id===id)));render();$('status').textContent='Đã tải hàng đợi.'}catch(e){$('status').textContent='Lỗi: '+e.message}}
- $('connect').onclick=()=>{token=$('token').value.trim();if(!token){$('status').textContent='Cần ADMIN_TOKEN.';return}load()};
- $('refresh').onclick=load;
- $('selectAll').onclick=()=>{selected=selected.size===items.length?new Set():new Set(items.map(v=>v.id));render()};
- $('items').addEventListener('change',e=>{const id=e.target.dataset.id;if(!id)return;e.target.checked?selected.add(id):selected.delete(id);render()});
- async function submit(action){const ids=[...selected],reason=$('reason').value.trim();if(!ids.length||!reason){$('status').textContent='Chọn video và nhập lý do trước khi thực hiện.';return}if(!confirm((action==='approve'?'Duyệt':'Từ chối')+' '+ids.length+' video đã chọn?'))return;
-  $('approve').disabled=$('reject').disabled=true;$('status').textContent='Đang xử lý…';
-  try{const d=await api('/api/admin/video-sources/review-bulk',{method:'POST',body:JSON.stringify({action,reason,source_ids:ids.slice(0,50)})});$('status').textContent='Đã xử lý '+d.applied+' mục.';selected.clear();await load()}catch(e){$('status').textContent='Không thay đổi hàng đợi: '+e.message;render()}
- }
- $('approve').onclick=()=>submit('approve');$('reject').onclick=()=>submit('reject');
- </script></html>`;
 }
 export default {
  async fetch(request,env) {
