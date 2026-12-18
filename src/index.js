@@ -167,7 +167,7 @@ export default {
   if(request.method==="GET" && path==="/api/health") return json({ok:true,service:"ai-bot",environment:env.APP_ENV||"unknown"});
   if(request.method==="GET" && path==="/api/catalog") return catalogResponse(request,env);
   if(path==="/api/admin/videos" && request.method==="GET") return moderationResponse(request,env);
-  if(/^\\/api\\/admin\\/videos\\/[^/]+\\/status$/.test(path) && request.method==="PATCH") return moderationResponse(request,env);
+  if(path.startsWith("/api/admin/videos/") && path.endsWith("/status") && request.method==="PATCH") return moderationResponse(request,env);
   if(request.method==="POST" && path==="/api/telegram/webhook") {
     if(env.TELEGRAM_WEBHOOK_SECRET && request.headers.get("x-telegram-bot-api-secret-token")!==env.TELEGRAM_WEBHOOK_SECRET) return json({error:"unauthorized"},401);
     try {await handleTelegram(await request.json(),env,request.url);return json({ok:true});} catch(e){return json({error:"webhook_failed"},500);}
