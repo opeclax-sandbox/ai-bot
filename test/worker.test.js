@@ -412,7 +412,7 @@ test('webhook saves the first URL and replies with a watch link to the saved ID'
   const reply = 'Đã lưu liên kết. Trang xem: ' + origin + '/watch/' + id;
   assert.deepEqual(calls, [sent(7, reply)]);
   assert.deepEqual(DB.calls, [
-    { operation: 'run', table: 'videos', args: [id, 'Link từ Mai', 'url', 'https://video.example/clip'] },
+    { operation: 'run', table: 'videos', args: [id, 'Link từ Mai', 'url', 'https://video.example/clip', 'pending'] },
     { operation: 'run', table: 'logs', args: ['42', 'Mai', text, reply] },
   ]);
 });
@@ -431,7 +431,7 @@ test('webhook saves a URL from a caption and uses the webhook origin without a p
   const reply = 'Đã lưu liên kết. Trang xem: ' + origin + '/watch/' + id;
   assert.deepEqual(calls, [sent(7, reply)]);
   assert.deepEqual(DB.calls, [
-    { operation: 'run', table: 'videos', args: [id, 'Link từ Telegram', 'url', url] },
+    { operation: 'run', table: 'videos', args: [id, 'Link từ Telegram', 'url', url, 'pending'] },
     { operation: 'run', table: 'logs', args: ['', 'Telegram user', caption, reply] },
   ]);
 });
@@ -450,7 +450,7 @@ test('webhook returns a direct playback URL for a video link and trims trailing 
     + '\nURL phát: https://cdn.example/clip.mp4';
   assert.deepEqual(calls, [sent(7, reply)]);
   assert.deepEqual(DB.calls, [
-    { operation: 'run', table: 'videos', args: [id, 'Link từ Mai', 'url', 'https://cdn.example/clip.mp4'] },
+    { operation: 'run', table: 'videos', args: [id, 'Link từ Mai', 'url', 'https://cdn.example/clip.mp4', 'pending'] },
     { operation: 'run', table: 'logs', args: ['42', 'Mai', text, reply] },
   ]);
 });
@@ -494,7 +494,7 @@ test('webhook resolves supported article pages and replies with the extracted HL
     sent(7, reply),
   ]);
   assert.deepEqual(DB.calls, [
-    { operation: 'run', table: 'videos', args: [id, 'Link từ Mai', 'url', source] },
+    { operation: 'run', table: 'videos', args: [id, 'Link từ Mai', 'url', source, 'pending'] },
     { operation: 'run', table: 'logs', args: ['42', 'Mai', text, reply] },
   ]);
 });
@@ -592,7 +592,7 @@ test('webhook accepts a video exactly at the byte limit and stores matching meta
   assert.deepEqual(calls, [getFile, download, sent(7, reply)]);
   assert.deepEqual(writes, [{ key, body: contents, options: { httpMetadata: { contentType: 'video/mp4' } } }]);
   assert.deepEqual(DB.calls, [
-    { operation: 'run', table: 'videos', args: [id, 'Video từ Mai', 'telegram', key, 'telegram-file', 'video/mp4', 3] },
+    { operation: 'run', table: 'videos', args: [id, 'Video từ Mai', 'telegram', key, 'telegram-file', 'video/mp4', 3, 'pending'] },
     { operation: 'run', table: 'logs', args: ['42', 'Mai', '', reply] },
   ]);
 });
@@ -637,7 +637,7 @@ test('webhook keeps a video caption as its title and stores the supplied MIME ty
     objectKey, new Uint8Array(body), options,
   ]), [[key, new Uint8Array([42]), { httpMetadata: { contentType: 'video/webm' } }]]);
   assert.deepEqual(DB.calls, [
-    { operation: 'run', table: 'videos', args: [id, caption, 'telegram', key, video.file_id, 'video/webm', 1] },
+    { operation: 'run', table: 'videos', args: [id, caption, 'telegram', key, video.file_id, 'video/webm', 1, 'pending'] },
     { operation: 'run', table: 'logs', args: ['42', 'Mai', caption, reply] },
   ]);
 });
@@ -737,7 +737,7 @@ test('webhook saves the article and replies with its watch link when upstream is
     sent(7, reply),
   ]);
   assert.deepEqual(DB.calls, [
-    { operation: 'run', table: 'videos', args: [id, 'Link từ Mai', 'url', source] },
+    { operation: 'run', table: 'videos', args: [id, 'Link từ Mai', 'url', source, 'pending'] },
     { operation: 'run', table: 'logs', args: ['42', 'Mai', caption, reply] },
   ]);
 });
