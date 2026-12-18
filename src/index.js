@@ -176,9 +176,12 @@ export default {
     }
     const target = new URL(request.url);
     target.pathname = "/api/admin/video-sources/" + kinoReview[1] + "/review";
+    const headers = new Headers(request.headers);
+    headers.delete("content-length");
+    headers.set("content-type", "application/json");
     const adapted = new Request(target, {
       method: "PATCH",
-      headers: request.headers,
+      headers,
       body: JSON.stringify({ action: status === "approved" ? "approve" : "reject", reason }),
     });
     return handleVideoSources({ request: adapted, env: { ...env, DB: env.RIGHTS_DB } });
